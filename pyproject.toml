@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acrofinder"
+dynamic = ["version"]
+description = "Поиск акростихов в русских и английских текстах"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [
+    { name = "Zhenya Dunenkov", email="dunenkov.evgeniy@gmail.com" }
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing :: Linguistic",
+]
+dependencies = [
+    "tqdm>=4.60.0",
+]
+license = "MIT"
+license-files = ["LICENSE"]
+
+
+[project.urls]
+Repository = "https://github.com/kultkod/acrofinder"
+Homepage ="https://kultkod.xyz/acrofinder.html"
+
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+acrofinder = [
+    "data/dicts/*.txt",
+    "data/texts/*.txt",
+]
+
+[tool.setuptools.dynamic]
+version = {attr = "acrofinder.__version__"}

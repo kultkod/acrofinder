@@ -1,0 +1,16 @@
+# Байт-код Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Служебные файлы сборки пакета
+*.egg-info/
+build/
+dist/
+
+# Локальные артефакты исследований и тестов
+results.csv
+debugging.ipynb
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
