@@ -1,4 +1,4 @@
-"""Локальное исследовательское приложение Acrofinder Workstation."""
+"""Универсальное исследовательское приложение Acrofinder Workstation."""
 
 import csv
 import html
@@ -23,12 +23,16 @@ if str(SRC_DIR) not in sys.path:
 from acrofinder import (
     find_acrostics,
 )
+from acrofinder.morphology import (
+    analyze_candidates,
+)
 from acrofinder.scanner import (
     DICTS_DIR,
     extract_sequence,
     prepare_dictionary,
     resolve_dictionary,
 )
+
 
 # -----------------------------------------------------------------------------
 # 1. КОНФИГУРАЦИЯ СТРАНИЦЫ И СТИЛИ
@@ -69,10 +73,17 @@ st.markdown(
             text-overflow: unset !important;
             line-height: 1.4 !important;
         }
+        /* Адаптивность тултипов: поддержка тапа на смартфонах и ховера на десктопе */
+        [data-testid="stTooltipHoverTarget"], [data-testid="stTooltipIcon"] {
+            cursor: pointer !important;
+            touch-action: manipulation !important;
+            -webkit-tap-highlight-color: rgba(0,0,0,0.1);
+        }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
 
 # -----------------------------------------------------------------------------
 # 2. КОНСТАНТЫ И ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
@@ -92,7 +103,44 @@ VICINITY_SIZE = 20
 # Ограничения на объём текста
 MAX_FILE_SIZE_MB = 10
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
-MAX_TEXT_AREA_CHARS = 1_000_000
+MAX_TEXT_AREA_CHARS = 1_500_000  # 1.5 млн знаков (~1.5 МБ текста)
+MAX_URL_COUNT = 10
+
+POS_DISPLAY_MAP = {
+    "noun": "сущ.",
+    "adjective": "прил.",
+    "verb": "глагол",
+    "participle": "прич.",
+    "gerund": "дееприч.",
+    "numeral": "числ.",
+    "adverb": "нареч.",
+    "pronoun": "местоим.",
+    "predicative": "предикатив",
+    "preposition": "предлог",
+    "conjunction": "союз",
+    "particle": "частица",
+    "interjection": "межд.",
+}
+
+CASE_DISPLAY_MAP = {
+    "nominative": "им.",
+    "genitive": "род.",
+    "genitive_first": "род.",
+    "genitive_second": "род.",
+    "dative": "дат.",
+    "accusative": "вин.",
+    "accusative_second": "вин.",
+    "instrumental": "твор.",
+    "prepositional": "предл.",
+    "locative_first": "предл.",
+    "locative_second": "предл.",
+    "vocative": "зват.",
+}
+
+VERB_FORM_DISPLAY_MAP = {
+    "infinitive": "инфинитив",
+    "finite": "личная форма",
+}
 
 CSV_FIELDS = [
     "word",
@@ -152,8 +200,9 @@ class TextExtractingParser(HTMLParser):
         return "\n".join(cleaned).strip()
 
 
-def fetch_text_from_url(url: str, timeout: int = 15) -> str:
-    """Загружает страницу по URL и извлекает очищенный текст."""
+def fetch_text_from_url(url: str, timeout: int = 15, max_bytes: int = MAX_FILE_SIZE_BYTES) -> str:
+    """Загружает страницу по URL и извлекает очищенный текст с ограничением размера."""
+    url = url.strip()
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
 
@@ -169,8 +218,16 @@ def fetch_text_from_url(url: str, timeout: int = 15) -> str:
 
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as response:
+        content_length = response.headers.get("Content-Length")
+        if content_length and int(content_length) > max_bytes:
+            raise ValueError(
+                f"Размер страницы ({int(content_length) / (1024 * 1024):.1f} МБ) превышает лимит {MAX_FILE_SIZE_MB} МБ."
+            )
+
         content_type = response.headers.get_content_charset()
-        raw_bytes = response.read()
+        raw_bytes = response.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            raise ValueError(f"Размер скачанного содержимого превысил допустимый лимит {MAX_FILE_SIZE_MB} МБ.")
 
     encodings_to_try = [content_type, "utf-8", "cp1251", "koi8-r"]
     encodings_to_try = [enc for enc in encodings_to_try if enc]
@@ -226,7 +283,7 @@ def nominative_words(count: int) -> str:
 
 
 def open_system_folder_picker():
-    """Открывает системный проводник для выбора директории."""
+    """Открывает системный проводник для выбора директории (если доступен оконный интерфейс)."""
     root = None
     try:
         import tkinter as tk
@@ -237,14 +294,19 @@ def open_system_folder_picker():
         folder = filedialog.askdirectory(title="Выберите папку с текстами", parent=root)
         return folder
     except Exception as exc:
-        raise RuntimeError("Не удалось открыть окно выбора папки. Введите путь вручную.") from exc
+        raise RuntimeError(
+            "Окно проводника недоступно на данном сервере или операционной системе. Введите путь вручную."
+        ) from exc
     finally:
         if root is not None:
-            root.destroy()
+            try:
+                root.destroy()
+            except Exception:
+                pass
 
 
 def open_file_in_editor(file_path):
-    """Открывает текстовый файл в стандартной программе операционной системы."""
+    """Открывает текстовый файл в стандартной программе ОС."""
     path = Path(file_path)
     if not path.is_file():
         st.error(f"Файл не найден: {path}")
@@ -261,7 +323,7 @@ def open_file_in_editor(file_path):
         st.error(f"Не удалось открыть файл: {exc}")
 
 
-def decode_text(raw_bytes):
+def decode_text(raw_bytes: bytes) -> str:
     """Декодирует текст в UTF-8 или CP1251."""
     try:
         return raw_bytes.decode("utf-8-sig")
@@ -269,12 +331,12 @@ def decode_text(raw_bytes):
         return raw_bytes.decode("cp1251", errors="replace")
 
 
-def read_text_file(path):
+def read_text_file(path) -> str:
     """Читает TXT-файл в UTF-8 или CP1251."""
     return decode_text(Path(path).read_bytes())
 
 
-def parse_custom_words(value):
+def parse_custom_words(value: str):
     """Разбирает слова, введённые через запятую, пробел или перевод строки."""
     return [
         word.strip().lower()
@@ -376,11 +438,37 @@ def toggle_candidate_status(candidate, target_status):
 
 
 def get_candidate_letter_count(candidate):
-    """Возвращает суммарное число букв во всех словах кандидата."""
+    """Возвращает суммарное число букв во всех словах кандидата (без пропусков)."""
     words = candidate.get("words")
     if words:
         return sum(len(w) for w in words)
-    return len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", candidate["word"]))
+    clean_w = re.sub(r"\[.*?\]", "", candidate["word"])
+    return len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", clean_w))
+
+
+def format_morph_compact(w_info: dict) -> str:
+    """Форматирует морфологический разбор одного слова в лаконичную строку."""
+    if not w_info or w_info.get("status") != "ok":
+        return ""
+
+    if w_info.get("is_name"):
+        pos_str = "имя собств."
+    else:
+        p = w_info.get("part_of_speech")
+        pos_str = POS_DISPLAY_MAP.get(p, p or "")
+
+    case = w_info.get("case")
+    vf = w_info.get("verb_form")
+
+    details = []
+    if case:
+        details.append(f"{CASE_DISPLAY_MAP.get(case, case)} пад.")
+    if vf:
+        details.append(VERB_FORM_DISPLAY_MAP.get(vf, vf))
+
+    if details:
+        return f"{pos_str} ({', '.join(details)})"
+    return pos_str
 
 
 def nav_to_candidate(row_idx):
@@ -395,6 +483,8 @@ def nav_to_candidate(row_idx):
 # -----------------------------------------------------------------------------
 if "search_results" not in st.session_state:
     st.session_state.search_results = None
+if "search_morphology" not in st.session_state:
+    st.session_state.search_morphology = None
 if "search_texts" not in st.session_state:
     st.session_state.search_texts = {}
 if "search_meta" not in st.session_state:
@@ -403,10 +493,11 @@ if "selected_folder" not in st.session_state:
     st.session_state.selected_folder = ""
 if "pasted_text" not in st.session_state:
     st.session_state.pasted_text = ""
-if "fetched_url" not in st.session_state:
-    st.session_state.fetched_url = ""
-if "fetched_text" not in st.session_state:
-    st.session_state.fetched_text = ""
+if "fetched_urls_input" not in st.session_state:
+    st.session_state.fetched_urls_input = ""
+if "fetched_items" not in st.session_state:
+    st.session_state.fetched_items = []
+
 
 # -----------------------------------------------------------------------------
 # 4. ШАПКА И ИНФОРМАЦИОННЫЙ БЛОК
@@ -414,46 +505,37 @@ if "fetched_text" not in st.session_state:
 st.title("🔎 Acrofinder")
 
 st.markdown(
-    """
-    <div style="border: 1px solid #e9ecef; border-radius: 8px; 
-                padding: 12px 18px; margin-bottom: 22px; font-size: 14px; line-height: 1.5;">
-        <b>Acrofinder</b> ищет возможные скрытые слова по первым буквам слов, предложений или строк.
-        <br><br>
-        <b>Как пользоваться утилитой</b>
-        <br>
-        <ul>
-        <li> Загрузите один текст или папку с текстами
-        <li> Настройте параметры поиска (для начала можно использовать стандартные параметры) 
-        <li> Когда поиск завершится, вы увидите таблицу найденных акростихов
-        <li> Выделите строку в таблице, чтобы увидеть детальную информацию о находке
-        <li> Случайные совпадения можно скрыть, а понравившиеся находки добавить в избранное
-        </ul> 
-        <b>Как уменьшить число случайных акростихов</b>
-        <br>
-        <ul>
-        <li> Используйте продвинутые настройки для фильтрации
-        <li> Сортируйте таблицу результатов по частотности или по размеру акростиха
-        </ul>
-        <b>Что такое уровни поиска</b>
-        <br>
-        <ul>
-        <li> <b>Word</b> — поиск по первым буквам <i>каждого слова в предложении</i>
-        <li> <b>Sentence</b> — поиск по первым буквам <i>первых слов предложений</i>
-        <li> <b>Paragraph</b> — поиск по первым буквам <i>первых слов в абзацах</i> (для стихов — в строках).
-        </ul>
-        <div style="margin-top: 10px;">
-        <b>Ссылки</b>
-        <br>
-        <a href="https://github.com/kultkod/acrofinder" target="_blank" rel="noopener noreferrer" style="text-decoration:none; margin-right: 18px;">🫳 Репозиторий на GitHub</a>
-        <br>
-        <a href="https://sysblok.ru/philology/chto-takoe-akrostih-i-kak-najti-zashifrovannye-poslanija-v-tekste/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">✌️ Статья на «Системном Блоке»</a>
-        <br>
-        <a href="https://kultkod.xyz/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">🤌 Мой сайт</a> / <a href="https://t.me/chwzh" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">мой канал</a>
-        </div>
-    </div>
-    """,
+    """<div style="border: 1px solid #e9ecef; border-radius: 8px; padding: 12px 18px; margin-bottom: 22px; font-size: 14px; line-height: 1.5;">
+<b>Acrofinder</b> ищет возможные скрытые слова по первым буквам слов, предложений или строк.<br><br>
+<b>Как пользоваться утилитой</b>
+<ul style="margin-top: 4px; margin-bottom: 8px;">
+<li>Загрузите один текст или папку с текстами</li>
+<li>Настройте параметры поиска (для начала можно использовать стандартные параметры)</li>
+<li>Когда поиск завершится, вы увидите таблицу найденных акростихов</li>
+<li>Выделите строку в таблице, чтобы увидеть детальную информацию о находке</li>
+<li>Случайные совпадения можно скрыть, а понравившиеся находки добавить в избранное</li>
+</ul>
+<b>Как уменьшить число случайных акростихов</b>
+<ul style="margin-top: 4px; margin-bottom: 8px;">
+<li>Используйте продвинутые настройки для фильтрации</li>
+<li>Сортируйте таблицу результатов по частотности или по размеру акростиха</li>
+</ul>
+<b>Что такое уровни поиска</b>
+<ul style="margin-top: 4px; margin-bottom: 8px;">
+<li><b>Word</b> — поиск по первым буквам <i>каждого слова в предложении</i></li>
+<li><b>Sentence</b> — поиск по первым буквам <i>первых слов предложений</i></li>
+<li><b>Paragraph</b> — поиск по первым буквам <i>первых слов в абзацах</i> (для стихов — в строках).</li>
+</ul>
+<div style="margin-top: 12px;">
+<b>Ссылки:</b>
+<a href="https://github.com/kultkod/acrofinder" target="_blank" rel="noopener noreferrer" style="text-decoration:none; margin-right: 18px;">🫳 Репозиторий на GitHub</a>
+<a href="https://sysblok.ru/philology/chto-takoe-akrostih-i-kak-najti-zashifrovannye-poslanija-v-tekste/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">✌️ Статья на «Системном Блоке»</a>
+<a href="https://kultkod.xyz/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; margin-left: 18px;">🤌 Мой сайт</a> / <a href="https://t.me/chwzh" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">мой канал</a>
+</div>
+</div>""",
     unsafe_allow_html=True,
 )
+
 
 # -----------------------------------------------------------------------------
 # 5. БЛОК 1: ИСТОЧНИК ТЕКСТА
@@ -503,48 +585,73 @@ with st.container(border=True):
                 height=180,
                 max_chars=MAX_TEXT_AREA_CHARS,
                 help=(
-                    f"Максимальный объём прямого ввода: {MAX_TEXT_AREA_CHARS:,} символов (около 1 МБ текста). "
+                    f"Максимальный объём прямого ввода: {MAX_TEXT_AREA_CHARS:,} символов (около 1,5 МБ текста). "
                     f"Для более крупных текстов используйте загрузку файла или режим корпуса."
                 ),
             )
             st.session_state.pasted_text = text_area_val
-            st.caption("Лимит прямого ввода: до 1 000 000 символов (~1 МБ текста).")
+            st.caption("Лимит прямого ввода: до 1 500 000 символов (~1,5 МБ текста).")
             if text_area_val.strip():
                 texts_to_process.append(("Ручной ввод", text_area_val))
 
         elif input_type == "По ссылке (URL)":
-            url_input = st.text_input(
-                "Адрес веб-страницы:",
-                value=st.session_state.fetched_url,
-                placeholder="https://ru.wikisource.org/wiki/...",
-                help="Поддерживаются веб-страницы открытых библиотек, Викитеки и других сайтов.",
+            urls_raw = st.text_area(
+                "Адреса веб-страниц (до 10 ссылок, по одной на строку):",
+                value=st.session_state.fetched_urls_input,
+                placeholder="https://ru.wikisource.org/wiki/...\nhttps://ru.wikipedia.org/wiki/...",
+                height=120,
+                help="Вставьте до 10 прямых ссылок на веб-страницы. Текст каждой ссылки будет извлечён и очищен.",
             )
-            url_col1, url_col2 = st.columns([1.5, 4.5])
+            st.caption("Лимит: до 10 ссылок. Объём текста по каждой ссылке — до 10 МБ.")
+
+            url_col1, url_col2 = st.columns([1.8, 4.2])
             with url_col1:
-                fetch_btn = st.button("Загрузить текст", use_container_width=True)
+                fetch_btn = st.button("Загрузить страницы", use_container_width=True)
 
-            if fetch_btn and url_input.strip():
-                with st.spinner("Загружаем страницу и извлекаем текст..."):
+            if fetch_btn and urls_raw.strip():
+                raw_lines = [line.strip() for line in urls_raw.splitlines() if line.strip()]
+                if len(raw_lines) > MAX_URL_COUNT:
+                    st.warning(f"Указано {len(raw_lines)} ссылок. Будут обработаны только первые {MAX_URL_COUNT}.")
+                    target_urls = raw_lines[:MAX_URL_COUNT]
+                else:
+                    target_urls = raw_lines
+
+                fetched_results = []
+                fetch_errors = []
+
+                progress_bar_url = st.progress(0, text="Загрузка страниц...")
+
+                for idx, single_url in enumerate(target_urls, start=1):
+                    progress_bar_url.progress(
+                        (idx - 1) / len(target_urls),
+                        text=f"Загрузка {idx} из {len(target_urls)}: {single_url[:45]}...",
+                    )
                     try:
-                        extracted = fetch_text_from_url(url_input.strip())
+                        extracted = fetch_text_from_url(single_url, max_bytes=MAX_FILE_SIZE_BYTES)
                         if not extracted:
-                            st.warning("На странице не найдено печатного текста.")
+                            fetch_errors.append(f"{single_url}: на странице не найдено печатного текста.")
                         else:
-                            st.session_state.fetched_url = url_input.strip()
-                            st.session_state.fetched_text = extracted
-                    except urllib.error.HTTPError as err:
-                        st.error(f"Не удалось открыть страницу (HTTP-ошибка {err.code}: {err.reason}).")
-                    except urllib.error.URLError as err:
-                        st.error(f"Ошибка подключения к сайту: {err.reason}")
-                    except Exception as exc:
-                        st.error(f"Не удалось извлечь текст: {exc}")
+                            fetched_results.append((single_url, extracted))
+                    except Exception as err:
+                        fetch_errors.append(f"{single_url}: {err}")
 
-            if st.session_state.fetched_text and st.session_state.fetched_url == url_input.strip():
-                extracted_text = st.session_state.fetched_text
-                texts_to_process.append((url_input.strip(), extracted_text))
-                st.caption(f"Успешно извлечено: {len(extracted_text)} знаков.")
-                with st.expander("Предпросмотр извлечённого текста", expanded=False):
-                    st.text_area("Извлечённый текст:", value=extracted_text, height=200, disabled=True)
+                progress_bar_url.progress(1.0, text=f"Загрузка завершена: успешно {len(fetched_results)} из {len(target_urls)}.")
+
+                st.session_state.fetched_urls_input = urls_raw
+                st.session_state.fetched_items = fetched_results
+
+                for err_msg in fetch_errors:
+                    st.error(err_msg)
+
+            if st.session_state.fetched_items:
+                st.caption(f"Успешно подготовлено страниц: {len(st.session_state.fetched_items)}")
+                for u_name, u_text in st.session_state.fetched_items:
+                    texts_to_process.append((u_name, u_text))
+
+                with st.expander("Предпросмотр загруженных текстов", expanded=False):
+                    for u_name, u_text in st.session_state.fetched_items:
+                        st.markdown(f"**Источник:** `{u_name}` ({len(u_text)} знаков)")
+                        st.text_area(f"Текст ({u_name}):", value=u_text[:3000] + ("..." if len(u_text) > 3000 else ""), height=120, disabled=True)
 
     else:
         dir_col1, dir_col2 = st.columns([3.5, 1.2])
@@ -566,7 +673,8 @@ with st.container(border=True):
                 placeholder="Введите адрес или выберите директорию...",
             )
 
-        st.caption("Сканируются TXT-файлы непосредственно в выбранной папке, без вложенных папок.")
+        st.caption("Сканируются все TXT-файлы непосредственно в выбранной папке (без ограничений на объём).")
+
 
 # -----------------------------------------------------------------------------
 # 6. БЛОК 2: ПАРАМЕТРЫ ПОИСКА
@@ -587,18 +695,18 @@ with st.container(border=True):
         st.markdown("**Уровень поиска:**")
         lvl_word = st.checkbox(
             "Word",
-            value=False,
+            value=True,
             help="Поиск по первым буквам слов.\n\nПример:\n[Т]рактор [р]аздавил [у]снувшего [п]ьяницу → ТРУП.",
         )
         lvl_sent = st.checkbox(
             "Sentence",
-            value=False,
+            value=True,
             help="Поиск по первым буквам предложений.\n\nПример:\n[Х]орошая работа! [Е]ще, впрочем, не дочитал до конца. [Р]ад, что делали именно вы. [Н]адеюсь, вам понравилось. [Я] вот был приятно удивлён. → ХЕРНЯ.",
         )
         lvl_para = st.checkbox(
             "Paragraph",
             value=True,
-            help="Поиск по первым буквам непустых строк (в стихах) или абзацев.\n\nПример:\n[Т]оржество!\n[Л]итавры грохочут\n[Е]динение в радости!\n[Н]арод ликует→ ТЛЕН.",
+            help="Поиск по первым буквам непустых строк (в стихах) или абзацев.\n\nПример:\n[Т]оржество!\n[Л]итавры грохочут\n[Е]динение в радости!\n[Н]арод ликует → ТЛЕН.",
         )
 
         chosen_levels = []
@@ -625,13 +733,11 @@ with st.container(border=True):
     # 1. РАСШИРЕННЫЕ НАСТРОЙКИ ПОИСКА (СТРУКТУРА И ЦЕПОЧКИ)
     with st.expander("🧩 Расширенные настройки поиска", expanded=False):
 
-        # Безопасная инициализация флагов привязки к структуре по умолчанию
         w_start_sent = False
         w_within_sent = False
         s_start_line = False
         s_within_line = False
 
-        # Привязка к структуре текста (отображается только для выбранных уровней)
         if lvl_word or lvl_sent:
             st.markdown("##### 📐 Привязка к структуре текста")
 
@@ -689,17 +795,20 @@ with st.container(border=True):
 
             st.divider()
 
-        # Акростихи из нескольких слов (цепочки)
         st.markdown("##### 🔗 Акростихи из нескольких слов (фразы)")
         c_w1, c_w2 = st.columns(2)
         with c_w1:
             words_count_val = st.number_input(
-                "Количество слов в акростихе",
+                "Минимальное количество слов в акростихе",
                 min_value=1,
-                max_value=10,
+                max_value=5,
                 value=1,
                 step=1,
-                help="1 — одиночные слова. 2 и более — поиск связных цепочек слов, идущих подряд.",
+                help=(
+                    "Больше 1 — ищем последовательности первых букв, складывающиеся в 2 и более слов.\n\n"
+                    "Пример:\n"
+                    "[Т]рактор [р]аздавил [у]снувшего [п]ьяницу. [Т]ракторист [е]л [л]уковые [о]ладьи. → ТРУП ТЕЛО"
+                ),
             )
         with c_w2:
             max_gap_val = st.number_input(
@@ -709,7 +818,12 @@ with st.container(border=True):
                 value=0,
                 step=1,
                 disabled=(words_count_val == 1),
-                help="Число букв ленты, которые разрешено пропустить между словами фразы (0 — слова идут строго подряд без пропусков).",
+                help=(
+                    "Число букв, которые можно пропустить между найденными акростихами, "
+                    "чтобы всё равно считать их одной фразой.\n\n"
+                    "Например, при пропуске = 3 будем считать два найденных слова в следующем примере одной фразой:\n"
+                    "[Т]рактор [р]аздавил [у]снувшего [п]ьяницу. [Ж]аль [э]того [д]обряка. [Т]ракторист [е]л [л]уковые [о]ладьи. → ТРУП [жэд] ТЕЛО"
+                ),
             )
 
     # 2. ПОЛЬЗОВАТЕЛЬСКИЙ СЛОВАРЬ (ОТДЕЛЬНЫЙ БЛОК)
@@ -739,7 +853,6 @@ with st.container(border=True):
     # -------------------------------------------------------------------------
     summary_items = []
 
-    # 1. Длина / фразы
     if not max_len_val:
         len_desc = f"от {genitive_letters(int(min_len_val))}"
     else:
@@ -750,17 +863,15 @@ with st.container(border=True):
     else:
         gap_desc = f", пропуск между словами до {max_gap_val} букв" if max_gap_val > 0 else ", без пропуска букв"
         summary_items.append(
-            f"• <b>Фразы:</b> длиною в {nominative_words(words_count_val)} (каждое слово {len_desc}{gap_desc})"
+            f"• <b>Фразы:</b> от {nominative_words(words_count_val)} (каждое слово {len_desc}{gap_desc})"
         )
 
-    # 2. Уровни
     if chosen_levels:
         lvls_desc = ", ".join(LEVEL_NAMES[l] for l in chosen_levels)
         summary_items.append(f"• <b>Уровни поиска:</b> {lvls_desc}")
     else:
         summary_items.append("• <b>Уровни поиска:</b> <span style='color:#e53935;'>не выбран ни один уровень</span>")
 
-    # 3. Словарь
     has_custom_words = bool(custom_words_raw.strip())
     if custom_mode == "Искать только эти слова" and has_custom_words:
         dict_summary = "только пользовательские слова"
@@ -772,7 +883,6 @@ with st.container(border=True):
         dict_summary = f"встроенный ({'русский' if language == 'ru' else 'английский'})"
     summary_items.append(f"• <b>Словарь:</b> {dict_summary}")
 
-    # 4. Структурные ограничения (выводятся только если включены)
     struct_rules = []
     if lvl_word and w_start_sent:
         struct_rules.append("Word: только с первого слова предложения")
@@ -801,6 +911,7 @@ with st.container(border=True):
 
     btn_start = st.button("Начать поиск", type="primary", use_container_width=True)
 
+
 # -----------------------------------------------------------------------------
 # 7. ЛОГИКА СКАНИРОВАНИЯ
 # -----------------------------------------------------------------------------
@@ -811,18 +922,35 @@ if btn_start:
 
         custom_words = parse_custom_words(custom_words_raw)
 
-        unsuitable_words = [
-            word for word in custom_words
-            if len(word) < min_len_val or (max_len_val is not None and len(word) > max_len_val)
-        ]
-        if unsuitable_words:
-            st.warning("Эти пользовательские слова не попадут в выбранный диапазон длины: " + ", ".join(unsuitable_words))
+        # Валидация пользовательских слов
+        if custom_mode == "Искать только эти слова":
+            if not custom_words:
+                raise ValueError("Выбран поиск только пользовательских слов, но поле со словами не заполнено.")
+
+            out_of_range_words = []
+            for w in custom_words:
+                w_len = len(w)
+                if w_len < min_len_val or (max_len_val is not None and w_len > max_len_val):
+                    out_of_range_words.append(f'«{w}» (длина: {w_len})')
+
+            if out_of_range_words:
+                range_str = f"от {min_len_val} до {max_len_val} букв" if max_len_val else f"от {min_len_val} букв"
+                raise ValueError(
+                    f"Пользовательские слова не попадают в заданный диапазон длины "
+                    f"(диапазон поиска: {range_str}, а слова {', '.join(out_of_range_words)} вне диапазона). "
+                    f"Скорректируйте диапазон длины или введённые слова перед началом поиска."
+                )
+        else:
+            unsuitable_words = [
+                word for word in custom_words
+                if len(word) < min_len_val or (max_len_val is not None and len(word) > max_len_val)
+            ]
+            if unsuitable_words:
+                st.warning("Эти пользовательские слова не попадут в выбранный диапазон длины: " + ", ".join(unsuitable_words))
 
         with st.spinner("Подготавливаем словарь..."):
             dict_ranks = {}
             if custom_mode == "Искать только эти слова":
-                if not custom_words:
-                    raise ValueError("Выбран поиск только пользовательских слов, но поле со словами пусто.")
                 active_dict = prepare_dictionary(custom_words)
                 dict_desc = "Пользовательские слова"
                 dict_ranks = {w: i for i, w in enumerate(custom_words)}
@@ -862,6 +990,12 @@ if btn_start:
         if not texts_to_process:
             raise ValueError("Нет текста для анализа! Укажите файл, папку или вставьте текст.")
 
+        # Определение диапазона слов во фразе (не длиннее 5 слов)
+        if words_count_val == 1:
+            target_word_counts = [1]
+        else:
+            target_word_counts = list(range(int(words_count_val), 6))
+
         all_candidates = []
         text_store = {}
         total_items = len(texts_to_process)
@@ -875,34 +1009,42 @@ if btn_start:
             )
             counter_line.markdown(f"🔍 **Найдено кандидатов:** {len(all_candidates)}")
 
-            cands = find_acrostics(
-                text=text_content,
-                dictionary=active_dict,
-                levels=chosen_levels,
-                min_len=int(min_len_val),
-                max_len=max_len_val,
-                vicinity_size=VICINITY_SIZE,
-                words_count=int(words_count_val),
-                max_gap=int(max_gap_val),
-                word_start_at_sentence=w_start_sent,
-                word_within_sentence=w_within_sent,
-                sentence_start_at_line=s_start_line,
-                sentence_within_line=s_within_line,
-            )
-            for c in cands:
-                c["source_file"] = src_name
-                c["status"] = STATUS_NEW
+            for target_wc in target_word_counts:
+                cands = find_acrostics(
+                    text=text_content,
+                    dictionary=active_dict,
+                    levels=chosen_levels,
+                    min_len=int(min_len_val),
+                    max_len=max_len_val,
+                    vicinity_size=VICINITY_SIZE,
+                    words_count=target_wc,
+                    max_gap=int(max_gap_val),
+                    word_start_at_sentence=w_start_sent,
+                    word_within_sentence=w_within_sent,
+                    sentence_start_at_line=s_start_line,
+                    sentence_within_line=s_within_line,
+                )
+                for c in cands:
+                    c["source_file"] = src_name
+                    c["status"] = STATUS_NEW
 
-            all_candidates.extend(cands)
+                all_candidates.extend(cands)
+
             text_store[src_name] = text_content
 
-        progress_bar.progress(1.0, text=f"Обработано текстов: {total_items} из {total_items}.")
+        progress_bar.progress(1.0, text="Поиск завершён! Выполняем морфологический анализ...")
+
+        # Вызов независимого морфологического модуля ядра
+        with st.spinner("Проводим морфологический анализ находок..."):
+            morph_analyses = analyze_candidates(all_candidates)
+
         counter_line.markdown(f"🎉 **Всего найдено кандидатов:** {len(all_candidates)}")
 
         if "results_table" in st.session_state:
             del st.session_state["results_table"]
 
         st.session_state.search_results = all_candidates
+        st.session_state.search_morphology = morph_analyses
         st.session_state.search_texts = text_store
         st.session_state.search_meta = {
             "mode": "Корпус" if source_mode == "Корпус (папка с текстами)" else "Один текст",
@@ -925,12 +1067,14 @@ if btn_start:
     except Exception as exc:
         st.error(f"Ошибка поиска: {exc}")
 
+
 # -----------------------------------------------------------------------------
 # 8. РЕЗУЛЬТАТЫ И СВОДКА ПОИСКА
 # -----------------------------------------------------------------------------
 raw_results = st.session_state.search_results
+raw_morphology = st.session_state.search_morphology
 
-if raw_results is not None:
+if raw_results is not None and raw_morphology is not None:
     st.markdown("---")
     meta = st.session_state.search_meta
 
@@ -953,7 +1097,6 @@ if raw_results is not None:
     if meta.get("sentence_within_line"):
         boundary_options.append("Не пересекать границу строки (Sentence)")
 
-    # Склонение слова "текст"
     total_txts = meta.get("total_texts", 1)
     if total_txts % 10 == 1 and total_txts % 100 != 11:
         txt_word = f"{total_txts} текст"
@@ -962,7 +1105,6 @@ if raw_results is not None:
     else:
         txt_word = f"{total_txts} текстов"
 
-    # Формируем строки для таблицы параметров
     table_rows = [
         ("Уровни поиска", html.escape(levels_repr)),
         ("Длина слов", html.escape(len_repr)),
@@ -970,7 +1112,7 @@ if raw_results is not None:
 
     if meta.get("words_count", 1) > 1:
         gap_val = meta.get("max_gap", 0)
-        phrase_desc = f"{meta['words_count']} слов (допустимый интервал: {gap_val})"
+        phrase_desc = f"от {meta['words_count']} до 5 слов (допустимый интервал: {gap_val})"
         table_rows.append(("Слов во фразе", html.escape(phrase_desc)))
 
     table_rows.append(("Словарь", html.escape(meta.get("dict_desc", ""))))
@@ -982,7 +1124,6 @@ if raw_results is not None:
         )
         table_rows.append(("Структура", boundary_html))
 
-    # Генерация HTML-таблицы в одну строку без отступов (чтобы Markdown не считал их кодом)
     rows_html = "".join(
         f'<tr style="border-bottom: 1px solid rgba(128, 128, 128, 0.18);">'
         f'<td style="width: 135px; padding: 4px 12px 4px 0; opacity: 0.65; font-weight: 500; vertical-align: top; white-space: nowrap;">{cat}</td>'
@@ -1045,7 +1186,6 @@ if raw_results is not None:
             st_show_fav = st.checkbox("⭐ Избранное", value=True, key="st_show_fav")
             st_show_hid = st.checkbox("🚫 Скрытое", value=False, key="st_show_hid")
 
-            # Чекбокс "только фразы" показывается только если в поиске искали фразы
             show_only_chains = False
             if meta.get("words_count", 1) > 1:
                 show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
@@ -1068,9 +1208,129 @@ if raw_results is not None:
                 ),
             )
 
-        # Выполняем фильтрацию
+        # ---------------------------------------------------------------------
+        # РАСКРЫВАЮЩИЙСЯ БЛОК: ПРОДВИНУТАЯ СОРТИРОВКА (МОРФОЛОГИЧЕСКИЙ ОТБОР)
+        # ---------------------------------------------------------------------
+        with st.expander("Продвинутая сортировка", expanded=False):
+            # Проверяем сохраненные флаги, чтобы динамически сформировать столбцы
+            pos_noun_val = st.session_state.get("chk_pos_noun", True)
+            pos_name_val = st.session_state.get("chk_pos_name", True)
+            pos_adj_val = st.session_state.get("chk_pos_adj", True)
+            pos_pron_val = st.session_state.get("chk_pos_pron", True)
+            pos_verb_val = st.session_state.get("chk_pos_verb", True)
+
+            has_cases = any([pos_noun_val, pos_name_val, pos_adj_val, pos_pron_val])
+            has_verbs = pos_verb_val
+
+            num_cols = 1 + (1 if has_cases else 0) + (1 if has_verbs else 0)
+            adv_cols = st.columns(num_cols)
+
+            with adv_cols[0]:
+                st.markdown("**Части речи:**")
+                chk_pos_noun = st.checkbox("Существительное", value=True, key="chk_pos_noun")
+                chk_pos_name = st.checkbox("Имя собственное", value=True, key="chk_pos_name")
+                chk_pos_adj = st.checkbox("Прилагательное", value=True, key="chk_pos_adj")
+                chk_pos_verb = st.checkbox("Глагол", value=True, key="chk_pos_verb")
+                chk_pos_adv = st.checkbox("Наречие", value=True, key="chk_pos_adv")
+                chk_pos_pron = st.checkbox("Местоимение", value=True, key="chk_pos_pron")
+                chk_pos_other = st.checkbox("Другие части речи", value=True, key="chk_pos_other")
+
+            col_idx = 1
+            chk_case_nomn = chk_case_gent = chk_case_datv = True
+            chk_case_accs = chk_case_ablt = chk_case_loct = True
+
+            if has_cases:
+                with adv_cols[col_idx]:
+                    st.markdown("**Падежи:**")
+                    chk_case_nomn = st.checkbox("Именительный", value=True, key="chk_case_nomn")
+                    chk_case_gent = st.checkbox("Родительный", value=True, key="chk_case_gent")
+                    chk_case_datv = st.checkbox("Дательный", value=True, key="chk_case_datv")
+                    chk_case_accs = st.checkbox("Винительный", value=True, key="chk_case_accs")
+                    chk_case_ablt = st.checkbox("Творительный", value=True, key="chk_case_ablt")
+                    chk_case_loct = st.checkbox("Предложный", value=True, key="chk_case_loct")
+                col_idx += 1
+
+            chk_vf_infn = chk_vf_finite = True
+            if has_verbs:
+                with adv_cols[col_idx]:
+                    st.markdown("**Формы глагола:**")
+                    chk_vf_infn = st.checkbox("Инфинитив", value=True, key="chk_vf_infn")
+                    chk_vf_finite = st.checkbox("Личная форма", value=True, key="chk_vf_finite")
+
+        def case_matches(case_code):
+            if case_code == "nominative":
+                return chk_case_nomn
+            if case_code in ("genitive", "genitive_first", "genitive_second"):
+                return chk_case_gent
+            if case_code == "dative":
+                return chk_case_datv
+            if case_code in ("accusative", "accusative_second"):
+                return chk_case_accs
+            if case_code == "instrumental":
+                return chk_case_ablt
+            if case_code in ("prepositional", "locative_first", "locative_second", "vocative"):
+                return chk_case_loct
+            return True
+
+        def verb_form_matches(vf_code):
+            if vf_code == "infinitive":
+                return chk_vf_infn
+            if vf_code == "finite":
+                return chk_vf_finite
+            return True
+
+        def word_matches_morph_filters(w):
+            status = w.get("status")
+            if status != "ok":
+                return chk_pos_other
+
+            is_name = w.get("is_name", False)
+            pos = w.get("part_of_speech")
+            case = w.get("case")
+            vf = w.get("verb_form")
+
+            if is_name:
+                if not chk_pos_name:
+                    return False
+                if has_cases and case:
+                    return case_matches(case)
+                return True
+
+            if pos == "noun":
+                if not chk_pos_noun:
+                    return False
+                if has_cases and case:
+                    return case_matches(case)
+                return True
+
+            if pos == "adjective":
+                if not chk_pos_adj:
+                    return False
+                if has_cases and case:
+                    return case_matches(case)
+                return True
+
+            if pos == "pronoun":
+                if not chk_pos_pron:
+                    return False
+                if has_cases and case:
+                    return case_matches(case)
+                return True
+
+            if pos == "verb":
+                if not chk_pos_verb:
+                    return False
+                if has_verbs and vf:
+                    return verb_form_matches(vf)
+                return True
+
+            if pos == "adverb":
+                return chk_pos_adv
+
+            return chk_pos_other
+
         filtered = []
-        for idx, c in enumerate(raw_results):
+        for idx, (c, m) in enumerate(zip(raw_results, raw_morphology)):
             if f_word and f_word.lower() not in c["word"].lower():
                 continue
             if c["level"] not in table_active_levels:
@@ -1088,9 +1348,12 @@ if raw_results is not None:
             if show_only_chains and not is_chain:
                 continue
 
-            filtered.append((idx, c))
+            m_words = m.get("words", [])
+            if m_words and not all(word_matches_morph_filters(w) for w in m_words):
+                continue
 
-        # Сортировка
+            filtered.append((idx, c, m))
+
         dict_ranks = meta.get("dict_ranks", {})
 
         def get_candidate_rank(cand):
@@ -1107,20 +1370,20 @@ if raw_results is not None:
         elif sort_mode == "По длине слова (сначала короткие)":
             filtered.sort(key=lambda x: get_candidate_letter_count(x[1]))
 
-        # Синхронизация текущего выделения строки
         table_state = st.session_state.get("results_table", {})
         selected_rows = table_state.get("selection", {}).get("rows", [])
 
         current_sel_idx = None
         target_cand = None
+        target_morph = None
         if selected_rows and selected_rows[0] < len(filtered):
             current_sel_idx = selected_rows[0]
             target_orig_id = filtered[current_sel_idx][0]
             target_cand = raw_results[target_orig_id]
+            target_morph = raw_morphology[target_orig_id]
 
         st.divider()
 
-        # Нижняя часть блока: быстрые действия с кандидатом и скачивание CSV
         act_col, dl_col = st.columns([3.2, 2.0])
 
         with act_col:
@@ -1144,7 +1407,7 @@ if raw_results is not None:
         with dl_col:
             st.write("")
             if filtered:
-                visible_rows = [c for _, c in filtered]
+                visible_rows = [c for _, c, _ in filtered]
                 st.download_button(
                     label=f"💾 Скачать таблицу в CSV ({len(visible_rows)})",
                     data=make_csv_bytes(visible_rows),
@@ -1164,7 +1427,7 @@ if raw_results is not None:
             st.info("Нет кандидатов, соответствующих выбранным критериям.")
         else:
             table_rows = []
-            for orig_idx, c in filtered:
+            for orig_idx, c, _ in filtered:
                 mark = "⭐" if c["status"] == STATUS_FAVORITE else ("🚫" if c["status"] == STATUS_HIDDEN else "")
                 left_s = c["left_vicinity"][-6:] if len(c["left_vicinity"]) > 6 else c["left_vicinity"]
                 right_s = c["right_vicinity"][:6]
@@ -1207,14 +1470,14 @@ if raw_results is not None:
     # -------------------------------------------------------------------------
     # 11. ДЕТАЛЬНАЯ КАРТОЧКА НАХОДКИ И НАВИГАЦИЯ СТРЕЛКАМИ
     # -------------------------------------------------------------------------
-    if target_cand is not None and current_sel_idx is not None:
+    if target_cand is not None and current_sel_idx is not None and target_morph is not None:
         cand = target_cand
+        morph = target_morph
         level_label = LEVEL_NAMES.get(cand["level"], cand["level"].capitalize())
         total_items = len(filtered)
 
         st.divider()
 
-        # ПАНЕЛЬ ПЕРЕХОДА К ПРЕДЫДУЩЕМУ / СЛЕДУЮЩЕМУ КАНДИДАТУ
         nav_col1, nav_col2, nav_col3 = st.columns([1.6, 2.0, 1.6])
 
         has_prev = current_sel_idx > 0
@@ -1248,16 +1511,17 @@ if raw_results is not None:
                 args=(current_sel_idx + 1,),
             )
 
-        # Невидимый JS-скрипт перехвата клавиш стрелок клавиатуры (← и →)
+        # Невидимый JS-скрипт: поддержка стрелок клавиатуры + тач-подсказки на мобильных
         components.html(
             """
             <script>
             (function() {
                 try {
                     const pDoc = window.parent.document;
-                    if (window.parent._acro_nav_installed) return;
-                    window.parent._acro_nav_installed = true;
+                    if (window.parent._acro_helpers_installed) return;
+                    window.parent._acro_helpers_installed = true;
 
+                    // 1. Навигация стрелками на клавиатуре
                     pDoc.addEventListener('keydown', function(e) {
                         const active = pDoc.activeElement;
                         const tag = active ? active.tagName.toUpperCase() : '';
@@ -1280,6 +1544,15 @@ if raw_results is not None:
                             }
                         }
                     });
+
+                    // 2. Открытие подсказок по клику/тапу на мобильных устройствах
+                    pDoc.addEventListener('touchstart', function(e) {
+                        const target = e.target.closest('[data-testid="stTooltipIcon"], [data-testid="stTooltipHoverTarget"]');
+                        if (target) {
+                            target.focus();
+                        }
+                    }, {passive: true});
+
                 } catch(err) {}
             })();
             </script>
@@ -1288,7 +1561,6 @@ if raw_results is not None:
             width=0,
         )
 
-        # САМА КАРТОЧКА
         with st.container(border=True):
             card_top_l, card_top_r = st.columns([4, 1.2])
 
@@ -1330,11 +1602,18 @@ if raw_results is not None:
                 words_info = f"<b>Слов во фразе:</b> {len(cand['words'])}   ·   "
 
             total_letters = get_candidate_letter_count(cand)
+
+            # Формирование компактной морфологической характеристики
+            morph_parts = [format_morph_compact(w) for w in morph.get("words", [])]
+            morph_parts = [p for p in morph_parts if p]
+            morph_line = f"   ·   {' + '.join(morph_parts)}" if morph_parts else ""
+
             st.markdown(
                 f"<div style='margin-top: 6px; margin-bottom: 12px; font-size: 14px; color: #333;'>"
                 f"{words_info}"
                 f"<b>Букв:</b> {nominative_letters(total_letters)}   ·   "
                 f"<b>Уровень:</b> {level_label}"
+                f"{morph_line}"
                 f"</div>",
                 unsafe_allow_html=True,
             )
