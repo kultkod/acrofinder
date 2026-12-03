@@ -1,9 +1,12 @@
 """Исследовательский просмотрщик и разметчик кандидатов Acrofinder."""
 
+import csv
 import html
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 import pandas as pd
@@ -24,37 +27,64 @@ from acrofinder.stats import calculate_surprisal
 # 1. КОНФИГУРАЦИЯ СТРАНИЦЫ И СТИЛИ
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Acrofinder Research Workstation",
-    page_icon="🕵️",
-    layout="wide",
+    page_title="Acrofinder Research Viewer",
+    page_icon="🔎",
+    layout="centered",
 )
 
 st.markdown(
     """
     <style>
         div[data-testid="stAppViewBlockContainer"] {
-            max-width: 1280px !important;
-            padding-top: 1.2rem !important;
+            max-width: 1040px !important;
+            padding-top: 1.5rem !important;
             padding-bottom: 4rem !important;
             margin: 0 auto !important;
         }
-        .stButton button { border-radius: 6px; }
-        mark { border-radius: 3px; }
-        div[data-testid="stCheckbox"] label { font-size: 13.5px; }
+        .stButton button {
+            border-radius: 6px;
+        }
+        mark {
+            border-radius: 3px;
+        }
+        h1 a, h2 a, h3 a, h4 a, h5 a, h6 a {
+            display: none !important;
+        }
+        /* Убираем обрезание текста у чекбоксов */
+        div[data-testid="stCheckbox"] label {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: unset !important;
+        }
+        div[data-testid="stCheckbox"] label p {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: unset !important;
+            line-height: 1.4 !important;
+        }
+        /* Адаптивность тултипов */
+        [data-testid="stTooltipHoverTarget"], [data-testid="stTooltipIcon"] {
+            cursor: pointer !important;
+            touch-action: manipulation !important;
+            -webkit-tap-highlight-color: rgba(0,0,0,0.1);
+        }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-STATUS_NEW = "Не оценён"
-STATUS_FAVORITE = "Избранное"
-STATUS_HIDDEN = "Скрыт"
-
+# -----------------------------------------------------------------------------
+# 2. КОНСТАНТЫ И СЛОВАРИ
+# -----------------------------------------------------------------------------
 LEVEL_NAMES = {
     "word": "Word",
     "sentence": "Sentence",
     "paragraph": "Paragraph",
 }
+
+STATUS_NEW = "Не оценён"
+STATUS_FAVORITE = "Избранное"
+STATUS_HIDDEN = "Скрыт"
 
 POS_DISPLAY_MAP = {
     "noun": "сущ.",
@@ -94,32 +124,18 @@ VERB_FORM_DISPLAY_MAP = {
 
 RESEARCH_DIR = Path(__file__).resolve().parent
 
-# -----------------------------------------------------------------------------
-# 2. СЛОВАРИ И КЭШИРОВАНИЕ ДАННЫХ
-# -----------------------------------------------------------------------------
-@st.cache_data
-def load_builtin_ranks():
-    """Загружает частотный порядок слов русского языка."""
-    dict_path = DICTS_DIR / "words_ru.txt"
-    ranks = {}
-    if dict_path.is_file():
-        with dict_path.open(encoding="utf-8-sig") as f:
-            for idx, line in enumerate(f):
-                w = line.strip().lower()
-                if w and w not in ranks:
-                    ranks[w] = idx
-    return ranks
 
 @st.cache_data
 def load_search_dictionary():
     """Загружает словарь слов для анализа многословных акростихов."""
     return resolve_dictionary("ru").words
 
-DICT_RANKS = load_builtin_ranks()
+
 DICT_WORDS = load_search_dictionary()
 
+
 def load_stop_prefixes():
-    """Загружает стоп-префиксы ядра шума без залипания в кэше."""
+    """Загружает стоп-префиксы ядра шума с безопасным откатом к базовому списку."""
     search_paths = [
         DICTS_DIR / "stop_prefixes_ru.txt",
         ROOT_DIR / "src" / "acrofinder" / "data" / "dicts" / "stop_prefixes_ru.txt",
@@ -136,118 +152,77 @@ def load_stop_prefixes():
                         return words
             except Exception:
                 continue
-    return frozenset()
+    return frozenset([
+        "поспи", "поппи", "ааааа", "понос", "сисси", "основ", "ивонн",
+        "свист", "попки", "спирс", "сосок", "скунс", "копов", "сонни", "поиск"
+    ])
+
+
+STOP_PREFIXES = load_stop_prefixes()
+
+
+# -----------------------------------------------------------------------------
+# 3. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ И НОРМАЛИЗАЦИЯ ДАТАСЕТА
+# -----------------------------------------------------------------------------
+def open_file_in_editor(file_path):
+    """Открывает текстовый файл в стандартной программе ОС."""
+    path = Path(file_path)
+    if not path.is_file():
+        st.error(f"Файл не найден: {path}")
+        return
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(str(path))
+        elif sys.platform.startswith("darwin"):
+            subprocess.run(["open", str(path)], check=True)
+        else:
+            subprocess.run(["xdg-open", str(path)], check=True)
+    except Exception as exc:
+        st.error(f"Не удалось открыть файл: {exc}")
+
 
 def is_candidate_csv(file_path: Path) -> bool:
-    """Проверяет, что CSV является таблицей кандидатов, а не сырым корпусом."""
+    """Проверяет, содержит ли CSV минимально необходимые колонки кандидата."""
     try:
         with file_path.open("r", encoding="utf-8-sig") as f:
             header = f.readline().lower()
-            return "word" in header and "context" in header and "source_url" in header
+            return "word" in header and "context" in header
     except Exception:
         return False
 
+
 @st.cache_data
 def get_available_datasets():
-    """Сканирует папку research и возвращает список валидных CSV."""
+    """Сканирует директорию на наличие пригодных CSV-файлов."""
     datasets = {}
-    for f in sorted(RESEARCH_DIR.glob("*.csv")):
-        if is_candidate_csv(f):
-            try:
-                with f.open("rb") as fp:
-                    num_lines = sum(1 for _ in fp) - 1
-                num_lines = max(0, num_lines)
-                display_name = f"{f.name}   ·   ({num_lines:,} кандидатов)".replace(",", " ")
-                datasets[display_name] = f
-            except Exception:
-                datasets[f.name] = f
+    search_dirs = [RESEARCH_DIR, ROOT_DIR / "results", ROOT_DIR]
+    seen_paths = set()
+    for s_dir in search_dirs:
+        if not s_dir.is_dir():
+            continue
+        for f in sorted(s_dir.glob("*.csv")):
+            if f.resolve() in seen_paths:
+                continue
+            seen_paths.add(f.resolve())
+            if is_candidate_csv(f):
+                try:
+                    with f.open("rb") as fp:
+                        num_lines = sum(1 for _ in fp) - 1
+                    num_lines = max(0, num_lines)
+                    display_name = f"{f.name}   ·   ({num_lines:,} кандидатов)".replace(",", " ")
+                    datasets[display_name] = f
+                except Exception:
+                    datasets[f.name] = f
     return datasets
 
-@st.cache_data
-def load_dataset(file_path: Path) -> pd.DataFrame:
-    """Загружает CSV с кандидатами и нормализует типы данных."""
-    df = pd.read_csv(file_path, dtype=str).fillna("")
 
-    if "status" not in df.columns:
-        df["status"] = STATUS_NEW
-
-    df["len"] = df["word"].apply(lambda w: len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w))))
-
-    # Поддержка и автоматический расчёт Surprisal Score
-    if "surprisal_score" not in df.columns:
-        df["surprisal_score"] = df.apply(
-            lambda r: calculate_surprisal(
-                re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(r.get("word", ""))),
-                level=str(r.get("level", "sentence")),
-            ),
-            axis=1,
-        )
-    else:
-        df["surprisal_score"] = pd.to_numeric(df["surprisal_score"], errors="coerce").fillna(0.0)
-
-    if "tape_start" in df.columns:
-        df["tape_start"] = pd.to_numeric(df["tape_start"], errors="coerce").fillna(0).astype(int)
-    if "tape_end" in df.columns:
-        df["tape_end"] = pd.to_numeric(df["tape_end"], errors="coerce").fillna(0).astype(int)
-
-    def parse_bool(val):
-        if str(val).strip().lower() in ("true", "1"):
-            return True
-        if str(val).strip().lower() in ("false", "0"):
-            return False
-        return None
-
-    if "starts_at_unit" in df.columns:
-        df["starts_at_unit"] = df["starts_at_unit"].apply(parse_bool)
-    else:
-        df["starts_at_unit"] = None
-
-    if "within_unit" in df.columns:
-        df["within_unit"] = df["within_unit"].apply(parse_bool)
-    else:
-        df["within_unit"] = None
-
-    return df
-
-@st.cache_data
-def get_morphology_cache(unique_words_tuple):
-    """Быстрый анализ уникальных слов выборки."""
-    result = {}
-    for w in unique_words_tuple:
-        clean = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w)).lower()
-        if clean:
-            result[w] = analyze_word(clean)
-    return result
-
-def format_morph_compact(w_info: dict) -> str:
-    """Форматирует морфологический разбор одного слова в лаконичную строку."""
-    if not w_info or w_info.get("status") != "ok":
-        return ""
-    if w_info.get("is_name"):
-        pos_str = "имя собств."
-    else:
-        p = w_info.get("part_of_speech")
-        pos_str = POS_DISPLAY_MAP.get(p, p or "")
-    case = w_info.get("case")
-    vf = w_info.get("verb_form")
-    details = []
-    if case:
-        details.append(f"{CASE_DISPLAY_MAP.get(case, case)} пад.")
-    if vf:
-        details.append(VERB_FORM_DISPLAY_MAP.get(vf, vf))
-    if details:
-        return f"{pos_str} ({', '.join(details)})"
-    return pos_str
-
-# -----------------------------------------------------------------------------
-# 3. АНАЛИЗ МНОГОСЛОВНЫХ АКРОСТИХОВ (ФРАЗ)
-# -----------------------------------------------------------------------------
 def parse_letter_tape(tape_str: str):
     """Разбивает строку letter_tape на левую окрестность, слово и правую окрестность."""
-    m = re.search(r"^(.*?)\s*\[(.*?)\]\s*(.*)$", tape_str)
+    m = re.search(r"^(.*?)\s*\[(.*?)\]\s*(.*)$", str(tape_str))
     if m:
         return m.group(1).strip().lower(), m.group(2).strip().lower(), m.group(3).strip().lower()
     return "", "", ""
+
 
 def find_vicinity_words(left_tape, right_tape, dict_words, max_gap=1, min_word_len=3):
     """Ищет словарные слова в левой и правой окрестности кандидата."""
@@ -279,122 +254,249 @@ def find_vicinity_words(left_tape, right_tape, dict_words, max_gap=1, min_word_l
 
     return best_left, best_left_gap, best_right, best_right_gap
 
-@st.cache_data
-def detect_phrases(df_records, max_gap=1, min_word_len=3):
-    """
-    Обогащает датасет информацией о многословных цепочках:
-    1. Ищет слова-соседи в окрестностях ленты букв.
-    2. Фиксирует сцепку последовательных кандидатов в одном тексте.
-    """
-    df = pd.DataFrame(df_records)
-    dict_words = DICT_WORDS
 
+@st.cache_data
+def load_dataset(file_path: Path) -> pd.DataFrame:
+    """Загружает CSV с кандидатами, нормализует схемы данных и цепочки."""
+    df = pd.read_csv(file_path, dtype=str).fillna("")
+
+    if "status" not in df.columns:
+        df["status"] = STATUS_NEW
+
+    # Нормализация источника (source_url или source_file)
+    if "source_url" in df.columns and "source_file" not in df.columns:
+        df["source_file"] = df["source_url"]
+    elif "source_file" in df.columns and "source_url" not in df.columns:
+        df["source_url"] = df["source_file"]
+
+    # Нормализация ленты букв
+    if "letter_tape" not in df.columns:
+        left_s = df.get("left_vicinity", "")
+        right_s = df.get("right_vicinity", "")
+        df["letter_tape"] = left_s + " [" + df["word"].astype(str).str.upper() + "] " + right_s
+
+    # Surprisal Score
+    if "surprisal_score" not in df.columns:
+        df["surprisal_score"] = df.apply(
+            lambda r: calculate_surprisal(
+                re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(r.get("word", ""))),
+                level=str(r.get("level", "sentence")),
+            ),
+            axis=1,
+        )
+    else:
+        df["surprisal_score"] = pd.to_numeric(df["surprisal_score"], errors="coerce").fillna(0.0)
+
+    # Структурные булевы флаги
+    def parse_bool(val):
+        if str(val).strip().lower() in ("true", "1"):
+            return True
+        if str(val).strip().lower() in ("false", "0"):
+            return False
+        return None
+
+    if "starts_at_unit" in df.columns:
+        df["starts_at_unit"] = df["starts_at_unit"].apply(parse_bool)
+    else:
+        df["starts_at_unit"] = None
+
+    if "within_unit" in df.columns:
+        df["within_unit"] = df["within_unit"].apply(parse_bool)
+    else:
+        df["within_unit"] = None
+
+    # Поиск цепочек слов в ленте
     phrases = []
     has_phrase_list = []
     phrase_details = []
+    phrase_words_list = []
 
     for _, row in df.iterrows():
+        raw_phrase = row.get("phrase", "")
         left_t, core_w, right_t = parse_letter_tape(row.get("letter_tape", ""))
-        l_word, l_gap, r_word, r_gap = find_vicinity_words(
-            left_t, right_t, dict_words, max_gap=max_gap, min_word_len=min_word_len
-        )
 
-        parts = []
-        if l_word:
-            parts.append(l_word.upper())
-            if l_gap > 0:
-                parts.append(f"[{l_gap}]")
-        parts.append(core_w.upper())
-        if r_word:
-            if r_gap > 0:
-                parts.append(f"[{r_gap}]")
-            parts.append(r_word.upper())
+        if raw_phrase and raw_phrase.strip() and raw_phrase.strip().lower() != core_w:
+            # Уже размеченная фраза из Workstation
+            words = [w for w in re.split(r"[\s\[\]0-9]+", raw_phrase) if w]
+            phrases.append(raw_phrase.upper())
+            has_phrase_list.append(len(words) > 1)
+            phrase_details.append({})
+            phrase_words_list.append(words)
+        else:
+            l_word, l_gap, r_word, r_gap = find_vicinity_words(left_t, right_t, DICT_WORDS, max_gap=1, min_word_len=3)
+            parts = []
+            words = []
+            if l_word:
+                parts.append(l_word.upper())
+                words.append(l_word)
+                if l_gap > 0:
+                    parts.append(f"[{l_gap}]")
+            parts.append(core_w.upper())
+            words.append(core_w)
+            if r_word:
+                if r_gap > 0:
+                    parts.append(f"[{r_gap}]")
+                parts.append(r_word.upper())
+                words.append(r_word)
 
-        is_phrase = bool(l_word or r_word)
-        full_phrase = " ".join(parts) if is_phrase else core_w.upper()
+            is_phrase = bool(l_word or r_word)
+            full_phrase = " ".join(parts) if is_phrase else core_w.upper()
 
-        phrases.append(full_phrase)
-        has_phrase_list.append(is_phrase)
-        phrase_details.append({
-            "left_word": l_word,
-            "left_gap": l_gap,
-            "right_word": r_word,
-            "right_gap": r_gap,
-            "left_tape": left_t,
-            "right_tape": right_t,
-        })
+            phrases.append(full_phrase)
+            has_phrase_list.append(is_phrase)
+            phrase_details.append({
+                "left_word": l_word,
+                "left_gap": l_gap,
+                "right_word": r_word,
+                "right_gap": r_gap,
+                "left_tape": left_t,
+                "right_tape": right_t,
+            })
+            phrase_words_list.append(words)
 
-    df["phrase"] = phrases
+    df["display_phrase"] = phrases
     df["has_phrase"] = has_phrase_list
     df["phrase_details"] = phrase_details
+    df["phrase_words"] = phrase_words_list
 
-    df["chained_candidate"] = False
-    if "tape_start" in df.columns and "tape_end" in df.columns:
-        sorted_indices = df.sort_values(by=["source_url", "level", "tape_start"]).index
-        for i in range(len(sorted_indices) - 1):
-            curr_idx = sorted_indices[i]
-            next_idx = sorted_indices[i + 1]
-
-            if (
-                df.at[curr_idx, "source_url"] == df.at[next_idx, "source_url"]
-                and df.at[curr_idx, "level"] == df.at[next_idx, "level"]
-            ):
-                gap = df.at[next_idx, "tape_start"] - df.at[curr_idx, "tape_end"]
-                if 0 <= gap <= max_gap:
-                    df.at[curr_idx, "chained_candidate"] = True
-                    df.at[next_idx, "chained_candidate"] = True
-                    df.at[curr_idx, "has_phrase"] = True
-                    df.at[next_idx, "has_phrase"] = True
+    # Общая длина букв (без пропусков и скобок)
+    df["total_letters"] = df["phrase_words"].apply(lambda words: sum(len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w))) for w in words))
 
     return df
 
+
+@st.cache_data
+def get_morphology_cache(unique_words_tuple):
+    """Анализирует все уникальные слова, встречающиеся в датасете."""
+    result = {}
+    for w in unique_words_tuple:
+        clean = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w)).lower()
+        if clean:
+            result[w] = analyze_word(clean)
+    return result
+
+
+def format_morph_compact(w_info: dict) -> str:
+    """Форматирует морфологический разбор одного слова в лаконичную строку."""
+    if not w_info or w_info.get("status") != "ok":
+        return ""
+    if w_info.get("is_name"):
+        pos_str = "имя собств."
+    else:
+        p = w_info.get("part_of_speech")
+        pos_str = POS_DISPLAY_MAP.get(p, p or "")
+    case = w_info.get("case")
+    vf = w_info.get("verb_form")
+    details = []
+    if case:
+        details.append(f"{CASE_DISPLAY_MAP.get(case, case)} пад.")
+    if vf:
+        details.append(VERB_FORM_DISPLAY_MAP.get(vf, vf))
+    if details:
+        return f"{pos_str} ({', '.join(details)})"
+    return pos_str
+
+
+def is_noise_candidate_df(row, stop_prefixes):
+    """Проверяет кандидата на вхождение любого из его слов в ядро шума."""
+    if not stop_prefixes:
+        return False
+    words_to_check = row.get("phrase_words") or [row.get("word")]
+    for w in words_to_check:
+        clean = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w)).lower()
+        if len(clean) >= 5 and clean[:5] in stop_prefixes:
+            return True
+    return False
+
+
 # -----------------------------------------------------------------------------
-# 4. ПОДСВЕТКА СИМВОЛОВ
+# 4. ПОДСВЕТКА СИМВОЛОВ И ЛЕНТА
 # -----------------------------------------------------------------------------
-def highlight_context_exact(context: str, highlight_positions_json: str) -> str:
-    """Подсвечивает буквы строго по точным смещениям символов."""
+def highlight_candidate_context(row):
+    """Подсвечивает буквы кандидата в контексте (по точным координатам или фолбэком)."""
+    context = row.get("context", "")
     if not context:
         return ""
-    try:
-        offsets = set(json.loads(highlight_positions_json))
-    except Exception:
-        offsets = set()
 
-    parts = []
-    for idx, ch in enumerate(context):
-        escaped = html.escape(ch)
-        if idx in offsets:
-            parts.append(
-                f"<mark style='background-color:#ffe066; color:#000; "
-                f"padding:1px 3px; font-weight:bold;'>{escaped}</mark>"
-            )
-        else:
-            parts.append(escaped)
+    pos_json = row.get("highlight_positions", "")
+    offsets = set()
+    if pos_json and str(pos_json).strip().startswith("["):
+        try:
+            offsets = set(json.loads(pos_json))
+        except Exception:
+            offsets = set()
 
-    return "".join(parts).replace("\n", "<br>")
+    if offsets:
+        parts = []
+        for idx, ch in enumerate(context):
+            escaped = html.escape(ch)
+            if idx in offsets:
+                parts.append(
+                    f"<mark style='background-color:#ffe066; color:#000; "
+                    f"padding:1px 3px; font-weight:bold;'>{escaped}</mark>"
+                )
+            else:
+                parts.append(escaped)
+        return "".join(parts).replace("\n", "<br>")
+
+    # Фолбэк подсветки (если highlight_positions отсутствует)
+    clean_target = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(row.get("word", ""))).lower()
+    if not clean_target:
+        return html.escape(context).replace("\n", "<br>")
+
+    level = row.get("level", "sentence")
+    if level == "word":
+        pattern = r"\b([A-Za-zА-Яа-яЁё])"
+    elif level == "sentence":
+        pattern = r"(?:^|(?<=\n)|(?<=[.!?]))[^\w\n]*([A-Za-zА-Яа-яЁё])"
+    else:
+        pattern = r"(?:^|(?<=\n))[^\w\n]*([A-Za-zА-Яа-яЁё])"
+
+    matches = list(re.finditer(pattern, context))
+    seq = "".join(m.group(1).lower() for m in matches)
+    found_idx = seq.find(clean_target)
+
+    if found_idx != -1:
+        target_offsets = {matches[found_idx + k].start(1) for k in range(len(clean_target))}
+        parts = []
+        for idx, ch in enumerate(context):
+            escaped = html.escape(ch)
+            if idx in target_offsets:
+                parts.append(
+                    f"<mark style='background-color:#ffe066; color:#000; "
+                    f"padding:1px 3px; font-weight:bold;'>{escaped}</mark>"
+                )
+            else:
+                parts.append(escaped)
+        return "".join(parts).replace("\n", "<br>")
+
+    return html.escape(context).replace("\n", "<br>")
+
 
 def render_tape_html(row):
-    """Рендерит чёрный моноширинный блок ленты с подсветкой слова и найденных фраз."""
+    """Отображает стилизованную моноширинную ленту букв с подсветкой акростиха."""
     details = row.get("phrase_details")
     core_word = str(row["word"]).upper()
 
     if not details or not (details.get("left_word") or details.get("right_word")):
+        left_t, _, right_t = parse_letter_tape(row.get("letter_tape", ""))
         return (
             f"<div style='font-family:monospace; font-size:16px; background:#1e1e1e; color:#eee; "
-            f"padding:10px 14px; border-radius:6px;'>"
-            f"{html.escape(row.get('letter_tape', ''))}"
+            f"padding:10px 14px; border-radius:6px; margin-top:6px;'>"
+            f"<span style='color:#777;'>…{html.escape(left_t)}</span> "
+            f"<span style='background:#ff4b4b; color:#fff; padding:2px 6px; border-radius:4px; font-weight:bold;'>{html.escape(core_word)}</span> "
+            f"<span style='color:#777;'>{html.escape(right_t)}…</span>"
             f"</div>"
         )
 
-    l_tape = details["left_tape"]
-    r_tape = details["right_tape"]
-    l_word = details["left_word"]
-    l_gap = details["left_gap"]
-    r_word = details["right_word"]
-    r_gap = details["right_gap"]
+    l_tape = details.get("left_tape", "")
+    r_tape = details.get("right_tape", "")
+    l_word = details.get("left_word")
+    l_gap = details.get("left_gap", 0)
+    r_word = details.get("right_word")
+    r_gap = details.get("right_gap", 0)
 
     parts = ["…"]
-
     if l_word:
         prefix_len = len(l_tape) - l_gap - len(l_word)
         l_prefix = l_tape[:prefix_len]
@@ -422,33 +524,48 @@ def render_tape_html(row):
 
     return (
         f"<div style='font-family:monospace; font-size:16px; background:#1e1e1e; color:#eee; "
-        f"padding:10px 14px; border-radius:6px;'>"
+        f"padding:10px 14px; border-radius:6px; margin-top:6px;'>"
         f"{''.join(parts)}"
         f"</div>"
     )
 
+
 def nav_to_candidate(row_idx):
-    """Callback для переключения выбранного кандидата стрелками."""
-    st.session_state["results_table"] = {"selection": {"rows": [row_idx], "columns": []}}
+    """Callback-функция для безопасного переключения выбранного кандидата до отрисовки таблицы."""
+    st.session_state["results_table"] = {
+        "selection": {"rows": [row_idx], "columns": []}
+    }
+
+
+def save_candidate_status_to_disk(df, file_path, row_idx, new_status):
+    """Обновляет статус кандидата в DataFrame и атомарно сохраняет файл на диск."""
+    df.at[row_idx, "status"] = new_status
+    save_df = df.drop(
+        columns=["display_phrase", "has_phrase", "phrase_details", "phrase_words", "total_letters"],
+        errors="ignore",
+    )
+    save_df.to_csv(file_path, index=False, encoding="utf-8-sig")
+
 
 # -----------------------------------------------------------------------------
 # 5. ШАПКА И ВЫБОР ДАТАСЕТА
 # -----------------------------------------------------------------------------
-st.title("🕵️ Acrofinder Research Workstation")
+st.title("🔎 Acrofinder Research Viewer")
 
 datasets = get_available_datasets()
 if not datasets:
-    st.error(f"В папке `{RESEARCH_DIR}` не найдено CSV-таблиц кандидатов.")
-    st.caption("Убедитесь, что запустили сканирование и файл лежит в `research/*.csv`")
+    st.error("В папке проекта не найдено CSV-таблиц кандидатов.")
+    st.caption("Убедитесь, что CSV-файл находится в корне или папке research/results.")
     st.stop()
 
-selected_dataset_name = st.selectbox(
-    "Выберите датасет исследования:",
-    options=list(datasets.keys()),
-    label_visibility="collapsed",
-)
-
-current_file = datasets[selected_dataset_name]
+with st.container(border=True):
+    st.markdown("#### Выбор датасета для исследования")
+    selected_dataset_name = st.selectbox(
+        "Файл датасета:",
+        options=list(datasets.keys()),
+        label_visibility="collapsed",
+    )
+    current_file = datasets[selected_dataset_name]
 
 if "loaded_dataset_path" not in st.session_state or st.session_state.loaded_dataset_path != current_file:
     st.session_state.loaded_dataset_path = current_file
@@ -458,38 +575,103 @@ if "loaded_dataset_path" not in st.session_state or st.session_state.loaded_data
 
 df_base = st.session_state.df_raw
 
-# Кэшируем морфологию для слов текущего датасета
-unique_words_tuple = tuple(sorted(set(df_base["word"].astype(str).str.lower().str.strip())))
-morph_map = get_morphology_cache(unique_words_tuple)
+# Кэш морфологии всех уникальных слов
+all_unique_words = set()
+for words in df_base["phrase_words"]:
+    for w in words:
+        all_unique_words.add(str(w).lower().strip())
+morph_map = get_morphology_cache(tuple(sorted(all_unique_words)))
 
 # -----------------------------------------------------------------------------
-# 6. БЛОК ФИЛЬТРОВ И МНОГОСЛОВНЫХ НАСТРОЕК
+# 6. KPI-БЛОК СВЕДЕНИЙ О ДАТАСЕТЕ
 # -----------------------------------------------------------------------------
 with st.container(border=True):
-    col_lvl, col_stat, col_struct, col_search = st.columns([1.1, 1.3, 1.6, 2.5])
+    st.markdown(
+        "<div style='font-size: 11px; font-weight: 700; text-transform: uppercase; "
+        "letter-spacing: 0.6px; opacity: 0.6; margin-bottom: 8px;'>"
+        "Сведения о загруженном датасете</div>",
+        unsafe_allow_html=True,
+    )
+    col_kpi, col_tbl = st.columns([1, 2.7], gap="large")
+    with col_kpi:
+        st.metric(
+            label="Всего кандидатов",
+            value=f"{len(df_base):,}".replace(",", " "),
+        )
+        st.caption(f"📄 `{current_file.name}`")
+    with col_tbl:
+        available_levels = sorted(df_base["level"].dropna().unique().tolist())
+        levels_repr = ", ".join(LEVEL_NAMES.get(l, l) for l in available_levels)
+        min_l = int(df_base["total_letters"].min()) if not df_base.empty else 1
+        max_l = int(df_base["total_letters"].max()) if not df_base.empty else 20
+        corpora_str = ", ".join(df_base["corpus"].dropna().unique().tolist()) if "corpus" in df_base.columns else "Не указан"
 
-    with col_lvl:
-        st.markdown("**Уровень:**")
-        show_para = st.checkbox("Paragraph", value=True)
-        show_sent = st.checkbox("Sentence", value=True)
-        show_word = st.checkbox("Word", value=True)
+        summary_rows = [
+            ("Уровни в файле", html.escape(levels_repr)),
+            ("Длина слов", f"от {min_l} до {max_l} букв"),
+            ("Корпуса", html.escape(corpora_str)),
+            ("Путь к файлу", f"<span style='font-size:12px; font-family:monospace;'>{html.escape(str(current_file))}</span>"),
+        ]
+        rows_html = "".join(
+            f'<tr style="border-bottom: 1px solid rgba(128, 128, 128, 0.18);">'
+            f'<td style="width: 120px; padding: 3px 12px 3px 0; opacity: 0.65; font-weight: 500; vertical-align: top; white-space: nowrap;">{cat}</td>'
+            f'<td style="padding: 3px 0; font-weight: 500; vertical-align: top;">{val}</td>'
+            f'</tr>'
+            for cat, val in summary_rows
+        )
+        st.markdown(
+            f'<table style="width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.4; margin-top: 2px;">'
+            f'<tbody>{rows_html}</tbody>'
+            f'</table>',
+            unsafe_allow_html=True,
+        )
 
-        active_levels = set()
-        if show_para: active_levels.add("paragraph")
-        if show_sent: active_levels.add("sentence")
-        if show_word: active_levels.add("word")
+# -----------------------------------------------------------------------------
+# 7. УПРАВЛЕНИЕ ТАБЛИЦЕЙ И ФИЛЬТРЫ (ДИЗАЙН ИЗ WORKSTATION)
+# -----------------------------------------------------------------------------
+st.markdown("#### Таблица кандидатов")
+with st.container(border=True):
+    tb_col1, tb_col2, tb_col3 = st.columns([2.3, 1.4, 1.8])
 
-    with col_stat:
-        st.markdown("**Статус и фильтры:**")
-        show_new = st.checkbox("Без статуса", value=True)
-        show_fav = st.checkbox("⭐ Избранное", value=True)
-        show_hid = st.checkbox("🚫 Скрытые", value=False)
-        st_hide_noise = st.checkbox("🙈 Скрыть ядро шума", value=False, help="Скрывает ~40% частых случайных совпадений (ПОСПИ, ПОПКИ, ПОНОС и ещё 260 слов ядра шума).")
+    with tb_col1:
+        sort_mode = st.selectbox(
+            "Сортировка:",
+            options=[
+                "По степени неслучайности (сначала редкие)",
+                "По длине слова (сначала длинные)",
+                "По порядку в корпусе",
+            ],
+            help=(
+                "Сортировка по степени неслучайности оценивает суммарный сюрпрайзал "
+                "первых букв в битах. Чем выше оценка, тем менее вероятно "
+                "случайное выпадение данного сочетания букв."
+            ),
+        )
+        f_word = st.text_input("Искать слово / фразу:", placeholder="Слово или его часть...")
 
-    with col_struct:
+        # Фильтр по корпусу (если столбец corpus присутствует в CSV)
+        selected_corpora = None
+        if "corpus" in df_base.columns:
+            all_corp = sorted(c for c in df_base["corpus"].dropna().unique().tolist() if c)
+            if len(all_corp) > 1:
+                selected_corpora = st.multiselect("Фильтр по корпусу:", options=all_corp, default=all_corp)
+
+    with tb_col2:
+        st.markdown("**Показывать только (уровень):**")
+        tbl_show_para = st.checkbox("Paragraph", value=True, key="tbl_para")
+        tbl_show_sent = st.checkbox("Sentence", value=True, key="tbl_sent")
+        tbl_show_word = st.checkbox("Word", value=True, key="tbl_word")
+        table_active_levels = set()
+        if tbl_show_word:
+            table_active_levels.add("word")
+        if tbl_show_sent:
+            table_active_levels.add("sentence")
+        if tbl_show_para:
+            table_active_levels.add("paragraph")
+
         st.markdown("**Структура:**")
         f_start_unit = st.checkbox(
-            "Только с начала единицы",
+            "С начала единицы",
             value=False,
             help="Sentence: первое предложение строки.\nWord: первое слово предложения.",
         )
@@ -499,65 +681,65 @@ with st.container(border=True):
             help="Sentence: без переноса строки внутри.\nWord: без знаков конца предложения внутри.",
         )
 
-    with col_search:
-        f_word = st.text_input("Поиск слова / части слова:", placeholder="Например: мир, цензура...")
-        min_l = int(df_base["len"].min()) if not df_base.empty else 1
-        max_l = int(df_base["len"].max()) if not df_base.empty else 20
-        len_range = st.slider("Длина одиночного слова:", min_value=min_l, max_value=max_l, value=(min_l, max_l))
+    with tb_col3:
+        st.markdown("**Показывать только (статус):**")
+        st_show_new = st.checkbox("Без статуса", value=True, key="st_show_new")
+        st_show_fav = st.checkbox("⭐ Избранное", value=True, key="st_show_fav")
+        st_show_hid = st.checkbox("🚫 Скрытое", value=False, key="st_show_hid")
 
-    # Секция многословных акростихов
-    with st.expander("🔗 Настройки поиска многословных фраз (цепочек)", expanded=False):
-        ph_c1, ph_c2, ph_c3 = st.columns([1.5, 1.5, 2.0])
-        with ph_c1:
-            f_only_phrases = st.checkbox("Только многословные фразы", value=False)
-            f_only_chains = st.checkbox("Только сцепленные кандидаты (2+ слова ≥5 букв)", value=False)
-        with ph_c2:
-            p_gap = st.number_input("Макс. пропуск букв (gap):", min_value=0, max_value=5, value=1, step=1)
-        with ph_c3:
-            p_min_extra = st.number_input("Мин. длина соседнего слова:", min_value=2, max_value=8, value=3, step=1)
+        st_hide_noise = st.checkbox(
+            "Скрыть стоп-слова",
+            value=False,
+            key="st_hide_noise",
+            help='Скрыть высокочастотные слова, которые чаще всего являются случайными совпадениями (260 слов ядра шума типа "вопрос", "поспи", "понос" и др.)',
+        )
+        show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
 
-    # Запуск обнаружения фраз
-    df_enriched = detect_phrases(df_base.to_dict("records"), max_gap=int(p_gap), min_word_len=int(p_min_extra))
-
-    # Раскрывающийся блок морфологии
-    with st.expander("Продвинутая сортировка (морфологический отбор)", expanded=False):
-        pos_noun_val = st.session_state.get("res_chk_pos_noun", True)
-        pos_name_val = st.session_state.get("res_chk_pos_name", True)
-        pos_adj_val = st.session_state.get("res_chk_pos_adj", True)
-        pos_pron_val = st.session_state.get("res_chk_pos_pron", True)
-        pos_verb_val = st.session_state.get("res_chk_pos_verb", True)
+    # -------------------------------------------------------------------------
+    # МОРФОЛОГИЯ (РАСКРЫВАЮЩИЙСЯ БЛОК)
+    # -------------------------------------------------------------------------
+    with st.expander("Морфология", expanded=False):
+        pos_noun_val = st.session_state.get("chk_pos_noun", True)
+        pos_name_val = st.session_state.get("chk_pos_name", True)
+        pos_adj_val = st.session_state.get("chk_pos_adj", True)
+        pos_pron_val = st.session_state.get("chk_pos_pron", True)
+        pos_verb_val = st.session_state.get("chk_pos_verb", True)
         has_cases = any([pos_noun_val, pos_name_val, pos_adj_val, pos_pron_val])
         has_verbs = pos_verb_val
+
         num_cols = 1 + (1 if has_cases else 0) + (1 if has_verbs else 0)
         adv_cols = st.columns(num_cols)
+
         with adv_cols[0]:
             st.markdown("**Части речи:**")
-            chk_pos_noun = st.checkbox("Существительное", value=True, key="res_chk_pos_noun")
-            chk_pos_name = st.checkbox("Имя собственное", value=True, key="res_chk_pos_name")
-            chk_pos_adj = st.checkbox("Прилагательное", value=True, key="res_chk_pos_adj")
-            chk_pos_verb = st.checkbox("Глагол", value=True, key="res_chk_pos_verb")
-            chk_pos_adv = st.checkbox("Наречие", value=True, key="res_chk_pos_adv")
-            chk_pos_pron = st.checkbox("Местоимение", value=True, key="res_chk_pos_pron")
-            chk_pos_other = st.checkbox("Другие части речи", value=True, key="res_chk_pos_other")
+            chk_pos_noun = st.checkbox("Существительное", value=True, key="chk_pos_noun")
+            chk_pos_name = st.checkbox("Имя собственное", value=True, key="chk_pos_name")
+            chk_pos_adj = st.checkbox("Прилагательное", value=True, key="chk_pos_adj")
+            chk_pos_verb = st.checkbox("Глагол", value=True, key="chk_pos_verb")
+            chk_pos_adv = st.checkbox("Наречие", value=True, key="chk_pos_adv")
+            chk_pos_pron = st.checkbox("Местоимение", value=True, key="chk_pos_pron")
+            chk_pos_other = st.checkbox("Другие части речи", value=True, key="chk_pos_other")
+
         col_idx = 1
         chk_case_nomn = chk_case_gent = chk_case_datv = True
         chk_case_accs = chk_case_ablt = chk_case_loct = True
         if has_cases:
             with adv_cols[col_idx]:
                 st.markdown("**Падежи:**")
-                chk_case_nomn = st.checkbox("Именительный", value=True, key="res_chk_case_nomn")
-                chk_case_gent = st.checkbox("Родительный", value=True, key="res_chk_case_gent")
-                chk_case_datv = st.checkbox("Дательный", value=True, key="res_chk_case_datv")
-                chk_case_accs = st.checkbox("Винительный", value=True, key="res_chk_case_accs")
-                chk_case_ablt = st.checkbox("Творительный", value=True, key="res_chk_case_ablt")
-                chk_case_loct = st.checkbox("Предложный", value=True, key="res_chk_case_loct")
+                chk_case_nomn = st.checkbox("Именительный", value=True, key="chk_case_nomn")
+                chk_case_gent = st.checkbox("Родительный", value=True, key="chk_case_gent")
+                chk_case_datv = st.checkbox("Дательный", value=True, key="chk_case_datv")
+                chk_case_accs = st.checkbox("Винительный", value=True, key="chk_case_accs")
+                chk_case_ablt = st.checkbox("Творительный", value=True, key="chk_case_ablt")
+                chk_case_loct = st.checkbox("Предложный", value=True, key="chk_case_loct")
             col_idx += 1
+
         chk_vf_infn = chk_vf_finite = True
         if has_verbs:
             with adv_cols[col_idx]:
                 st.markdown("**Формы глагола:**")
-                chk_vf_infn = st.checkbox("Инфинитив", value=True, key="res_chk_vf_infn")
-                chk_vf_finite = st.checkbox("Личная форма", value=True, key="res_chk_vf_finite")
+                chk_vf_infn = st.checkbox("Инфинитив", value=True, key="chk_vf_infn")
+                chk_vf_finite = st.checkbox("Личная форма", value=True, key="chk_vf_finite")
 
     def case_matches(case_code):
         if case_code == "nominative": return chk_case_nomn
@@ -604,90 +786,99 @@ with st.container(border=True):
             return chk_pos_adv
         return chk_pos_other
 
-    st.divider()
+    # Применение всех фильтров
+    mask = df_base["level"].isin(table_active_levels)
 
-    col_sort, col_info, col_export = st.columns([2.2, 1.8, 1.8])
-    with col_sort:
-        sort_mode = st.selectbox(
-            "Сортировка:",
-            options=[
-                "По порядку в корпусе",
-                "По степени неслучайности (сначала редкие)",
-                "По частотности слова (от редких к частым)",
-                "По частотности слова (от частых к редким)",
-                "По длине слова (сначала длинные)",
-                "По длине слова (сначала короткие)",
-            ],
-        )
-
-    # Применение фильтров
-    mask = (
-        df_enriched["level"].isin(active_levels)
-        & (df_enriched["len"] >= len_range[0])
-        & (df_enriched["len"] <= len_range[1])
-    )
-
-    status_mask = pd.Series(False, index=df_enriched.index)
-    if show_new: status_mask |= (df_enriched["status"] == STATUS_NEW)
-    if show_fav: status_mask |= (df_enriched["status"] == STATUS_FAVORITE)
-    if show_hid: status_mask |= (df_enriched["status"] == STATUS_HIDDEN)
+    status_mask = pd.Series(False, index=df_base.index)
+    if st_show_new: status_mask |= (df_base["status"] == STATUS_NEW)
+    if st_show_fav: status_mask |= (df_base["status"] == STATUS_FAVORITE)
+    if st_show_hid: status_mask |= (df_base["status"] == STATUS_HIDDEN)
     mask &= status_mask
 
     if f_word.strip():
-        mask &= df_enriched["phrase"].str.contains(f_word.strip().lower(), case=False, na=False)
+        search_query = f_word.strip().lower()
+        mask &= (
+            df_base["display_phrase"].str.lower().str.contains(search_query, na=False)
+            | df_base["word"].astype(str).str.lower().str.contains(search_query, na=False)
+        )
+
+    if selected_corpora is not None:
+        mask &= df_base["corpus"].isin(selected_corpora)
+
+    if show_only_chains:
+        mask &= (df_base["has_phrase"] == True)
 
     if f_start_unit:
-        mask &= (df_enriched["starts_at_unit"] == True) | (df_enriched["level"] == "paragraph")
+        mask &= (df_base["starts_at_unit"] == True) | (df_base["level"] == "paragraph")
 
     if f_within_unit:
-        mask &= (df_enriched["within_unit"] == True)
+        mask &= (df_base["within_unit"] == True)
 
-    if f_only_phrases:
-        mask &= (df_enriched["has_phrase"] == True)
-
-    if f_only_chains:
-        mask &= (df_enriched["chained_candidate"] == True)
-
-    # Отсечение шума
     if st_hide_noise:
-        stop_prefixes = load_stop_prefixes()
-        if stop_prefixes:
-            is_noise = df_enriched["word"].apply(
-                lambda w: len(re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w))) >= 5 
-                and re.sub(r"[^A-Za-zА-Яа-яЁё]", "", str(w)).lower()[:5] in stop_prefixes
-            )
-            mask &= (~is_noise)
+        is_noise = df_base.apply(lambda r: is_noise_candidate_df(r, STOP_PREFIXES), axis=1)
+        mask &= (~is_noise)
 
-    # Морфологический фильтр
-    morph_mask = df_enriched["word"].apply(lambda w: word_matches_morph_filters(morph_map.get(w)))
+    # Морфология (хотя бы одно слово цепочки подходит под фильтры)
+    morph_mask = df_base["phrase_words"].apply(
+        lambda words: any(word_matches_morph_filters(morph_map.get(str(w).lower().strip())) for w in words)
+    )
     mask &= morph_mask
 
-    df_filtered = df_enriched[mask].copy()
+    df_filtered = df_base[mask].copy()
 
     # Сортировка
     if sort_mode == "По степени неслучайности (сначала редкие)":
         df_filtered = df_filtered.sort_values(by="surprisal_score", ascending=False)
     elif sort_mode == "По длине слова (сначала длинные)":
-        df_filtered = df_filtered.sort_values(by="len", ascending=False)
-    elif sort_mode == "По длине слова (сначала короткие)":
-        df_filtered = df_filtered.sort_values(by="len", ascending=True)
-    elif sort_mode == "По частотности слова (от редких к частым)":
-        df_filtered["rank"] = df_filtered["word"].apply(lambda w: DICT_RANKS.get(str(w).lower(), -1))
-        df_filtered = df_filtered.sort_values(by="rank", ascending=False)
-    elif sort_mode == "По частотности слова (от частых к редким)":
-        df_filtered["rank"] = df_filtered["word"].apply(lambda w: DICT_RANKS.get(str(w).lower(), 9_999_999))
-        df_filtered = df_filtered.sort_values(by="rank", ascending=True)
+        df_filtered = df_filtered.sort_values(by="total_letters", ascending=False)
 
-    with col_info:
+    # Определение выбранного кандидата
+    table_state = st.session_state.get("results_table", {})
+    selected_rows = table_state.get("selection", {}).get("rows", [])
+    current_sel_idx = None
+    target_cand_row = None
+    target_orig_idx = None
+
+    if selected_rows and selected_rows[0] < len(df_filtered):
+        current_sel_idx = selected_rows[0]
+        target_orig_idx = df_filtered.index[current_sel_idx]
+        target_cand_row = df_base.loc[target_orig_idx]
+
+    # -------------------------------------------------------------------------
+    # БЛОК ДЕЙСТВИЙ НАД ТАБЛИЦЕЙ (WORKSTATION ACTION BAR)
+    # -------------------------------------------------------------------------
+    st.divider()
+    act_col, dl_col = st.columns([3.2, 2.0])
+    with act_col:
+        if target_cand_row is not None:
+            cand_word_disp = str(target_cand_row["display_phrase"]).upper()
+            st.markdown(f"**Действия с «{cand_word_disp}»:**")
+            btn_fav_lbl = "⭐ Убрать из избранного" if target_cand_row["status"] == STATUS_FAVORITE else "⭐ В избранное"
+            btn_hide_lbl = "↩️ Показать" if target_cand_row["status"] == STATUS_HIDDEN else "🚫 Скрыть"
+            b1, b2, _ = st.columns([1.8, 1.4, 1.6])
+            with b1:
+                if st.button(btn_fav_lbl, key="box_btn_fav", use_container_width=True):
+                    new_st = STATUS_NEW if target_cand_row["status"] == STATUS_FAVORITE else STATUS_FAVORITE
+                    save_candidate_status_to_disk(df_base, current_file, target_orig_idx, new_st)
+                    st.rerun()
+            with b2:
+                if st.button(btn_hide_lbl, key="box_btn_hide", use_container_width=True):
+                    new_st = STATUS_NEW if target_cand_row["status"] == STATUS_HIDDEN else STATUS_HIDDEN
+                    save_candidate_status_to_disk(df_base, current_file, target_orig_idx, new_st)
+                    st.rerun()
+        else:
+            st.caption("ℹ️ Выделите строку в таблице ниже для быстрых действий с кандидатом.")
+
+    with dl_col:
         st.write("")
-        st.caption(f"Отобрано: **{len(df_filtered):,}** из **{len(df_base):,}** кандидатов")
-
-    with col_export:
         if not df_filtered.empty:
-            export_df = df_filtered.drop(columns=["phrase_details"], errors="ignore")
+            export_df = df_filtered.drop(
+                columns=["display_phrase", "has_phrase", "phrase_details", "phrase_words", "total_letters"],
+                errors="ignore",
+            )
             csv_bytes = export_df.to_csv(index=False).encode("utf-8-sig")
             st.download_button(
-                "💾 Скачать выборку в CSV",
+                label=f"💾 Скачать таблицу в CSV ({len(df_filtered)})",
                 data=csv_bytes,
                 file_name=f"filtered_{current_file.name}",
                 mime="text/csv",
@@ -695,131 +886,113 @@ with st.container(border=True):
             )
 
 # -----------------------------------------------------------------------------
-# 7. ТАБЛИЦА РЕЗУЛЬТАТОВ
+# 8. ТАБЛИЦА КАНДИДАТОВ
 # -----------------------------------------------------------------------------
+st.caption("Выделите любую строку таблицы, чтобы открыть детальную карточку находки:")
+
 if df_filtered.empty:
     st.info("Нет кандидатов, соответствующих выбранным критериям.")
-    st.stop()
+else:
+    table_rows = []
+    for orig_idx, row in df_filtered.iterrows():
+        mark = "⭐" if row["status"] == STATUS_FAVORITE else ("🚫" if row["status"] == STATUS_HIDDEN else "")
+        ctx_clean = " ".join(str(row["context"]).split())
+        if len(ctx_clean) > 85:
+            ctx_clean = ctx_clean[:85] + "…"
 
-table_data = []
-for orig_idx, row in df_filtered.iterrows():
-    mark = "⭐" if row["status"] == STATUS_FAVORITE else ("🚫" if row["status"] == STATUS_HIDDEN else "")
-    ctx_clean = " ".join(row["context"].split())
-    if len(ctx_clean) > 85:
-        ctx_clean = ctx_clean[:85] + "…"
+        src_disp = Path(str(row["source_file"])).name if row.get("source_file") else "—"
 
-    struct_icons = []
-    if row.get("starts_at_unit") is True or row["level"] == "paragraph":
-        struct_icons.append("⇤")
-    if row.get("within_unit") is True:
-        struct_icons.append("⇥")
-    struct_str = " ".join(struct_icons)
+        left_s, core_s, right_s = parse_letter_tape(row.get("letter_tape", ""))
+        tape_disp = f"…{left_s[-6:]} [{core_s.upper()}] {right_s[:6]}…"
 
-    chain_badge = "🔗 " if row.get("has_phrase") else ""
-    display_title = chain_badge + row["phrase"]
+        table_rows.append({
+            "_orig_idx": orig_idx,
+            "Метка": mark,
+            "Слово / Фраза": str(row["display_phrase"]).upper(),
+            "Уровень": LEVEL_NAMES.get(row["level"], row["level"]),
+            "Контекст": ctx_clean,
+            "Лента": tape_disp,
+            "Источник": src_disp,
+        })
 
-    table_data.append({
-        "_orig_idx": orig_idx,
-        "Метка": mark,
-        "Слово / Фраза": display_title,
-        "Букв": row["len"],
-        "Бит": round(float(row.get("surprisal_score", 0.0)), 1),
-        "Уровень": LEVEL_NAMES.get(row["level"], row["level"]),
-        "Стр.": struct_str,
-        "Лента": row["letter_tape"],
-        "Контекст": ctx_clean,
-        "Источник": row["source_url"],
-    })
-
-st.caption("Выделите строку в таблице, чтобы открыть детальную карточку:")
-
-st.dataframe(
-    table_data,
-    use_container_width=True,
-    hide_index=True,
-    selection_mode="single-row",
-    on_select="rerun",
-    key="results_table",
-    column_config={
-        "_orig_idx": None,
-        "Метка": st.column_config.TextColumn("", width=35),
-        "Слово / Фраза": st.column_config.TextColumn("Слово / Фраза", width="medium"),
-        "Букв": st.column_config.NumberColumn("Букв", width=50),
-        "Бит": st.column_config.NumberColumn(
-            "Бит",
-            width=55,
-            format="%.1f",
-            help="Оценка неслучайности сочетания первых букв (в битах). Чем выше число, тем аномальнее находка.",
-        ),
-        "Уровень": st.column_config.TextColumn("Уровень", width=80),
-        "Стр.": st.column_config.TextColumn("Стр.", width=45, help="⇤ = С начала строки/предложения\n⇥ = Внутри границ единицы"),
-        "Лента": st.column_config.TextColumn("Лента букв", width="medium"),
-        "Контекст": st.column_config.TextColumn("Контекст", width="large"),
-        "Источник": st.column_config.LinkColumn("Источник", width="small", display_text="Открыть 🌐"),
-    },
-)
+    st.dataframe(
+        table_rows,
+        use_container_width=True,
+        hide_index=True,
+        selection_mode="single-row",
+        on_select="rerun",
+        key="results_table",
+        column_config={
+            "_orig_idx": None,
+            "Метка": st.column_config.TextColumn("", width=40),
+            "Слово / Фраза": st.column_config.TextColumn("Слово / Фраза", width="medium"),
+            "Уровень": st.column_config.TextColumn("Уровень", width="small"),
+            "Контекст": st.column_config.TextColumn("Контекст", width="large"),
+            "Лента": st.column_config.TextColumn("Лента", width="medium"),
+            "Источник": st.column_config.TextColumn("Источник", width="small"),
+        },
+    )
 
 # -----------------------------------------------------------------------------
-# 8. ДЕТАЛЬНАЯ КАРТОЧКА НАХОДКИ И НАВИГАЦИЯ СТРЕЛКАМИ
+# 9. ДЕТАЛЬНАЯ КАРТОЧКА НАХОДКИ И НАВИГАЦИЯ
 # -----------------------------------------------------------------------------
-table_state = st.session_state.get("results_table", {})
-selected_rows = table_state.get("selection", {}).get("rows", [])
-
-current_sel_idx = selected_rows[0] if (selected_rows and selected_rows[0] < len(df_filtered)) else None
-
-if current_sel_idx is not None:
-    target_row_dict = table_data[current_sel_idx]
-    orig_df_idx = target_row_dict["_orig_idx"]
-    target_cand = df_filtered.loc[orig_df_idx]
+if target_cand_row is not None and current_sel_idx is not None and target_orig_idx is not None:
+    cand = target_cand_row
+    level_label = LEVEL_NAMES.get(cand["level"], str(cand["level"]).capitalize())
+    total_items = len(df_filtered)
 
     st.divider()
-
-    nav_c1, nav_c2, nav_c3 = st.columns([1.5, 2.0, 1.5])
+    nav_col1, nav_col2, nav_col3 = st.columns([1.6, 2.0, 1.6])
     has_prev = current_sel_idx > 0
-    has_next = current_sel_idx < len(table_data) - 1
+    has_next = current_sel_idx < total_items - 1
 
-    with nav_c1:
+    with nav_col1:
         st.button(
             "← Предыдущий",
             disabled=not has_prev,
             use_container_width=True,
+            key="btn_prev_cand",
             on_click=nav_to_candidate,
             args=(current_sel_idx - 1,),
         )
-    with nav_c2:
+    with nav_col2:
         st.markdown(
-            f"<div style='text-align:center; font-size:14px; color:#666; padding-top:6px;'>"
-            f"Кандидат <b>{current_sel_idx + 1}</b> из <b>{len(table_data)}</b> (в выборке)"
+            f"<div style='text-align: center; font-size: 14px; color: #555; padding-top: 6px;'>"
+            f"Кандидат <b>{current_sel_idx + 1}</b> из <b>{total_items}</b>"
             f"</div>",
             unsafe_allow_html=True,
         )
-    with nav_c3:
+    with nav_col3:
         st.button(
             "Следующий →",
             disabled=not has_next,
             use_container_width=True,
+            key="btn_next_cand",
             on_click=nav_to_candidate,
             args=(current_sel_idx + 1,),
         )
 
+    # Инъекция JS для навигации стрелками
     components.html(
         """
         <script>
         (function() {
             try {
                 const pDoc = window.parent.document;
-                if (window.parent._acro_res_nav) return;
-                window.parent._acro_res_nav = true;
+                if (window.parent._acro_res_nav_installed) return;
+                window.parent._acro_res_nav_installed = true;
                 pDoc.addEventListener('keydown', function(e) {
                     const active = pDoc.activeElement;
                     const tag = active ? active.tagName.toUpperCase() : '';
                     if (tag === 'INPUT' || tag === 'TEXTAREA' || (active && active.isContentEditable)) return;
                     if (e.key === 'ArrowLeft') {
-                        const btn = Array.from(pDoc.querySelectorAll('button')).find(b => b.innerText && b.innerText.includes('Предыдущий') && !b.disabled);
-                        if (btn) { e.preventDefault(); btn.click(); }
+                        const btns = Array.from(pDoc.querySelectorAll('button'));
+                        const prevBtn = btns.find(b => b.innerText && b.innerText.includes('Предыдущий') && !b.disabled);
+                        if (prevBtn) { e.preventDefault(); prevBtn.click(); }
                     } else if (e.key === 'ArrowRight') {
-                        const btn = Array.from(pDoc.querySelectorAll('button')).find(b => b.innerText && b.innerText.includes('Следующий') && !b.disabled);
-                        if (btn) { e.preventDefault(); btn.click(); }
+                        const btns = Array.from(pDoc.querySelectorAll('button'));
+                        const nextBtn = btns.find(b => b.innerText && b.innerText.includes('Следующий') && !b.disabled);
+                        if (nextBtn) { e.preventDefault(); nextBtn.click(); }
                     }
                 });
             } catch(err) {}
@@ -831,77 +1004,85 @@ if current_sel_idx is not None:
     )
 
     with st.container(border=True):
-        top_l, top_r = st.columns([3.8, 1.5])
+        card_top_l, card_top_r = st.columns([4, 1.2])
+        status_icon = ""
+        if cand["status"] == STATUS_FAVORITE:
+            status_icon = " ⭐"
+        elif cand["status"] == STATUS_HIDDEN:
+            status_icon = " 🚫"
 
-        status_icon = " ⭐" if target_cand["status"] == STATUS_FAVORITE else (" 🚫" if target_cand["status"] == STATUS_HIDDEN else "")
-
-        # Оценка неслучайности
-        surprisal_val = target_cand.get("surprisal_score")
-        try:
-            surprisal_num = float(surprisal_val)
-            surprisal_info = f" · Неслучайность: <b>{surprisal_num:.1f} бит</b>"
-        except (ValueError, TypeError):
-            surprisal_info = ""
-
-        # Морфологический разбор
-        w_morph = morph_map.get(target_cand["word"])
-        morph_desc = format_morph_compact(w_morph)
-        morph_info = f" · {morph_desc}" if morph_desc else ""
-
-        with top_l:
+        with card_top_l:
             st.markdown(
-                f"<div style='font-size:30px; font-weight:bold; color:#2e7d32; line-height:1.2;'>"
-                f"{target_cand['phrase']}{status_icon}"
-                f"</div>"
-                f"<div style='font-size:14px; color:#555; margin-top:4px;'>"
-                f"Ключевое слово: <b>{str(target_cand['word']).upper()}</b> ({target_cand['len']} букв) · "
-                f"Уровень: <b>{LEVEL_NAMES.get(target_cand['level'], target_cand['level'])}</b>"
-                f"{surprisal_info}"
-                f"{morph_info}"
-                f"</div>",
+                f"""
+                <div style="font-size: 12px; color: #777; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px;">
+                    Детальная карточка находки
+                </div>
+                <div style="font-size: 28px; font-weight: bold; color: #2e7d32; line-height: 1.2;">
+                    {str(cand['display_phrase']).upper()}{status_icon}
+                </div>
+                """,
                 unsafe_allow_html=True,
             )
 
-        with top_r:
-            b_fav, b_hid = st.columns(2)
-            with b_fav:
-                fav_lbl = "⭐ Убрать" if target_cand["status"] == STATUS_FAVORITE else "⭐ В избранное"
-                if st.button(fav_lbl, use_container_width=True):
-                    new_st = STATUS_NEW if target_cand["status"] == STATUS_FAVORITE else STATUS_FAVORITE
-                    df_base.at[orig_df_idx, "status"] = new_st
-                    save_df = df_base.drop(columns=["phrase_details", "phrase", "has_phrase", "chained_candidate"], errors="ignore")
-                    save_df.to_csv(current_file, index=False)
+        with card_top_r:
+            btn_c1, btn_c2 = st.columns(2)
+            with btn_c1:
+                fav_help = "Убрать из избранного" if cand["status"] == STATUS_FAVORITE else "В избранное"
+                if st.button("⭐", key="card_btn_star", help=fav_help, use_container_width=True):
+                    new_st = STATUS_NEW if cand["status"] == STATUS_FAVORITE else STATUS_FAVORITE
+                    save_candidate_status_to_disk(df_base, current_file, target_orig_idx, new_st)
+                    st.rerun()
+            with btn_c2:
+                hide_icon = "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
+                hide_help = "Показать (убрать из скрытых)" if cand["status"] == STATUS_HIDDEN else "Скрыть"
+                if st.button(hide_icon, key="card_btn_trash", help=hide_help, use_container_width=True):
+                    new_st = STATUS_NEW if cand["status"] == STATUS_HIDDEN else STATUS_HIDDEN
+                    save_candidate_status_to_disk(df_base, current_file, target_orig_idx, new_st)
                     st.rerun()
 
-            with b_hid:
-                hid_lbl = "↩️ Показать" if target_cand["status"] == STATUS_HIDDEN else "🚫 Скрыть"
-                if st.button(hid_lbl, use_container_width=True):
-                    new_st = STATUS_NEW if target_cand["status"] == STATUS_HIDDEN else STATUS_HIDDEN
-                    df_base.at[orig_df_idx, "status"] = new_st
-                    save_df = df_base.drop(columns=["phrase_details", "phrase", "has_phrase", "chained_candidate"], errors="ignore")
-                    save_df.to_csv(current_file, index=False)
-                    st.rerun()
+        words_list = cand.get("phrase_words") or [cand["word"]]
+        words_info = f"<b>Слов во фразе:</b> {len(words_list)}   ·   " if len(words_list) > 1 else ""
 
-        if target_cand.get("source_url"):
-            st.link_button(
-                f"🌐 Читать статью на источнике: {target_cand['source_url']}",
-                url=target_cand["source_url"],
-                use_container_width=True,
-            )
+        morph_parts = [format_morph_compact(morph_map.get(str(w).lower().strip())) for w in words_list]
+        morph_parts = [p for p in morph_parts if p]
+        morph_line = f"   ·   {' + '.join(morph_parts)}" if morph_parts else ""
 
-        st.markdown("##### Контекст находки:")
-        exact_highlight_html = highlight_context_exact(
-            target_cand["context"],
-            target_cand.get("highlight_positions", "[]"),
-        )
+        surprisal_val = cand.get("surprisal_score")
+        surprisal_line = f"   ·   <b>Неслучайность:</b> {float(surprisal_val):.1f} бит" if surprisal_val else ""
+
         st.markdown(
-            f"<div style='background:#fdfdfd; color:#111; padding:14px 18px; border:1px solid #eee; "
-            f"border-left:4px solid #ff4b4b; border-radius:4px; line-height:1.6; font-size:15px;'>"
-            f"{exact_highlight_html}"
+            f"<div style='margin-top: 6px; margin-bottom: 12px; font-size: 14px; color: #333;'>"
+            f"{words_info}"
+            f"<b>Букв:</b> {cand['total_letters']}   ·   "
+            f"<b>Уровень:</b> {level_label}"
+            f"{surprisal_line}"
+            f"{morph_line}"
             f"</div>",
             unsafe_allow_html=True,
         )
 
-        st.markdown("##### Лента букв вокруг акростиха:")
-        st.markdown(render_tape_html(target_cand), unsafe_allow_html=True)
-        st.caption("Красным выделено ключевое слово, оранжевым — найденные в ленте слова-соседи, в квадратных скобках — пропуск (gap).")
+        # Контекст находки
+        st.markdown("#### Контекст находки")
+        src_val = str(cand.get("source_file") or cand.get("source_url") or "")
+        if src_val.startswith(("http://", "https://")):
+            st.link_button(f"🌐 Читать на источнике: {src_val}", url=src_val, use_container_width=True)
+        elif Path(src_val).is_file():
+            if st.button(f"📄 Открыть файл: {Path(src_val).name}", key="btn_open_card"):
+                open_file_in_editor(src_val)
+        elif src_val:
+            st.caption(f"Источник: `{src_val}`")
+
+        highlighted_html = highlight_candidate_context(cand)
+        st.markdown(
+            f"<div style='background:#fdfdfd; color:#111; padding:14px 18px; border:1px solid #eee; "
+            f"border-left:4px solid #ff4b4b; border-radius:4px; line-height:1.6; font-size:15px; margin-top:8px;'>"
+            f"{highlighted_html}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        # Лента первых букв
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown(f"#### Лента первых букв вокруг находки (уровень {level_label})")
+        st.markdown(render_tape_html(cand), unsafe_allow_html=True)
+        st.caption("Красным выделено ключевое слово, оранжевым — словарные соседи, в скобках — пропуск (gap).")
