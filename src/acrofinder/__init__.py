@@ -5,7 +5,6 @@ from .scan_directory import scan_directory
 from .scanner import find_acrostics, get_sample_text
 from .stats import calculate_surprisal  
 
-
 __version__ = "0.2.0"
 
 __all__ = [
