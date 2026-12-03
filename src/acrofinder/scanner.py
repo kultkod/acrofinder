@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+from .stats import score_candidate
+
 # Поддерживаются русские и латинские буквы.
 LETTER = r"A-Za-zА-Яа-яЁё"
 
@@ -383,7 +385,7 @@ def add_context_to_candidates(
         phrase = _format_chain_phrase(words, gaps) if len(words) > 1 else None
         display_word = phrase if phrase is not None else words[0]
 
-        results.append({
+        cand_dict = {
             "word": display_word,
             "level": level,
             "start_pos": first_letter_pos,
@@ -395,9 +397,15 @@ def add_context_to_candidates(
             "words": tuple(words),
             "spans": tuple(spans),
             "gaps": tuple(gaps),
-        })
+        }
+        
+        # Рассчитываем информативность (surprisal_score)
+        score_candidate(cand_dict)
+
+        results.append(cand_dict)
 
     return results
+
 
 
 def find_acrostics(
