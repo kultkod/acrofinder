@@ -152,48 +152,53 @@ st.markdown(
             display: none !important;
        
         
-        /* Социальная панель (лайки, шейр, просмотры, поиски) в одну строку на всех экранах */
+        /* Социальная панель: компактный ряд у левого края */
         .st-key-acro_social [data-testid="stHorizontalBlock"] {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
+            justify-content: flex-start !important;
             align-items: center !important;
             gap: 6px !important;
-            overflow-x: auto !important;
-            scrollbar-width: none !important;
         }
-        .st-key-acro_social [data-testid="stHorizontalBlock"]::-webkit-scrollbar {
-            display: none !important;
-        }
+
+        /* Не растягиваем колонки на всю ширину */
         .st-key-acro_social [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
             flex: 0 0 auto !important;
-            width: auto !important;
+            width: max-content !important;
             min-width: 0 !important;
         }
-        .st-key-acro_social .stButton button,
+
+        /* Кнопки лайка и шеринга */
+        .st-key-acro_social [data-testid="stButton"] button,
         .st-key-acro_social [data-testid="stPopover"] > button {
-            padding: 2px 10px !important;
-            height: 34px !important;
-            min-height: 34px !important;
-            line-height: 1 !important;
-            white-space: nowrap !important;
+            width: auto !important;
+            min-width: 0 !important;
+            min-height: 36px !important;
+            height: 36px !important;
+            padding: 0 10px !important;
             border-radius: 6px !important;
-            font-size: 13px !important;
+            font-size: 14px !important;
+            white-space: nowrap !important;
         }
+
+        /* Показатели просмотров и поисков: похожи на кнопки,
+        но остаются обычным ненажимаемым текстом */
         .acro-stat-pill {
             display: inline-flex;
             align-items: center;
-            gap: 4px;
-            padding: 0 8px;
-            height: 34px;
-            background: rgba(128, 128, 128, 0.07);
-            border: 1px solid rgba(128, 128, 128, 0.18);
-            border-radius: 6px;
-            font-size: 12.5px;
-            color: #555;
-            white-space: nowrap;
-            user-select: none;
+            justify-content: center;
+            height: 36px;
+            padding: 0 10px;
             box-sizing: border-box;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border-radius: 6px;
+            background: transparent;
+            color: inherit;
+            font-size: 14px;
+            line-height: 1;
+            white-space: nowrap;
+        }
         }
     }
 }
@@ -791,7 +796,7 @@ with st.container(key="acro_social"):
             st.rerun()
 
     with c_share:
-        with st.popover("🔗 Поделиться"):
+        with st.popover("🔗 Share"):
             st.markdown("<div style='font-size:13px; font-weight:600; margin-bottom:8px;'>Рассказать о проекте:</div>", unsafe_allow_html=True)
             app_url = "https://acrofinder.streamlit.app"
             share_msg = urllib.parse.quote("Acrofinder — поиск скрытых акростихов и шифров в текстах 🔎\n")
