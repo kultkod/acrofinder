@@ -92,46 +92,32 @@ st.markdown(
             }
         }
 
-        /* 2. Принудительно ровная строка кнопок навигации без вылета за экран */
-        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"],
-        div[data-testid="stHorizontalBlock"].acro-nav-row {
+        /* Компактная панель навигации по находкам */
+        .st-key-acro_nav [data-testid="stHorizontalBlock"] {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
-            align-items: stretch !important;
-            justify-content: space-between !important;
             gap: 4px !important;
-            width: 100% !important;
-            margin-bottom: 8px !important;
         }
-        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
-        div[data-testid="stHorizontalBlock"].acro-nav-row > div[data-testid="column"] {
+
+        /* Переопределяем мобильное растягивание колонок Streamlit */
+        .st-key-acro_nav [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            width: 0 !important;
             min-width: 0 !important;
-            flex-shrink: 1 !important;
-            padding: 0 !important;
-            margin: 0 !important;
         }
-        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton,
-        div[data-testid="stHorizontalBlock"].acro-nav-row .stButton {
-            width: 100% !important;
-        }
-        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton > button,
-        div[data-testid="stHorizontalBlock"].acro-nav-row .stButton > button {
+
+        /* Кнопка занимает только ширину своей колонки */
+        .st-key-acro_nav [data-testid="stButton"],
+        .st-key-acro_nav [data-testid="stButton"] button {
             width: 100% !important;
             min-width: 0 !important;
-            padding: 6px 2px !important;
-            font-size: 13px !important;
-            line-height: 1.2 !important;
-            display: flex !important;
-            justify-content: center !important;
-            align-items: center !important;
         }
-        @media (max-width: 480px) {
-            div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton > button,
-            div[data-testid="stHorizontalBlock"].acro-nav-row .stButton > button {
-                font-size: 11px !important;
-                padding: 5px 1px !important;
-                letter-spacing: -0.3px !important;
+
+        .st-key-acro_nav [data-testid="stButton"] button {
+            padding-left: 2px !important;
+            padding-right: 2px !important;
+        }
             }
         }
     </style>
@@ -1498,78 +1484,116 @@ if raw_results is not None and raw_morphology is not None:
             unsafe_allow_html=True,
         )
 
-        # 2. Неразрывная строка кнопок с якорем для стилей
-        st.markdown('<div id="acro-nav-marker"></div>', unsafe_allow_html=True)
-        nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns([2.2, 1.0, 1.0, 1.0, 2.2], gap="small")
+        # 2. Компактная панель навигации и действий
         has_prev = current_sel_idx > 0
         has_next = current_sel_idx < total_items - 1
 
-        with nav_c1:
-            st.button(
-                "← Предыдущая",
-                disabled=not has_prev,
-                use_container_width=True,
-                key="btn_prev_cand",
-                on_click=nav_to_candidate,
-                args=(current_sel_idx - 1,),
-            )
-        with nav_c2:
-            fav_help = "Убрать из избранного" if cand["status"] == STATUS_FAVORITE else "В избранное"
-            if st.button("⭐", key="card_btn_star", help=fav_help, use_container_width=True):
-                toggle_candidate_status(cand, STATUS_FAVORITE)
-                st.rerun()
-        with nav_c3:
-            hide_icon = "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
-            hide_help = "Показать (убрать из скрытых)" if cand["status"] == STATUS_HIDDEN else "Скрыть"
-            if st.button(hide_icon, key="card_btn_trash", help=hide_help, use_container_width=True):
-                toggle_candidate_status(cand, STATUS_HIDDEN)
-                st.rerun()
-        with nav_c4:
-            if st.button("📢", key="card_btn_loud", help="Поделиться находкой / предложить в Музей", use_container_width=True):
-                open_museum_dialog(cand, level_label)
-        with nav_c5:
-            st.button(
-                "Следующая →",
-                disabled=not has_next,
-                use_container_width=True,
-                key="btn_next_cand",
-                on_click=nav_to_candidate,
-                args=(current_sel_idx + 1,),
+        with st.container(key="acro_nav"):
+            nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns(
+                5,
+                gap="small",
             )
 
-        # Горячие клавиши (стрелки) и поддержка мобильной верстки
+            with nav_c1:
+                st.button(
+                    "←",
+                    disabled=not has_prev,
+                    help="Предыдущая находка",
+                    use_container_width=True,
+                    key="btn_prev_cand",
+                    on_click=nav_to_candidate,
+                    args=(current_sel_idx - 1,),
+                )
+
+            with nav_c2:
+                fav_help = (
+                    "Убрать из избранного"
+                    if cand["status"] == STATUS_FAVORITE
+                    else "В избранное"
+                )
+                if st.button(
+                    "⭐",
+                    key="card_btn_star",
+                    help=fav_help,
+                    use_container_width=True,
+                ):
+                    toggle_candidate_status(cand, STATUS_FAVORITE)
+                    st.rerun()
+
+            with nav_c3:
+                hide_icon = (
+                    "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
+                )
+                hide_help = (
+                    "Показать (убрать из скрытых)"
+                    if cand["status"] == STATUS_HIDDEN
+                    else "Скрыть"
+                )
+                if st.button(
+                    hide_icon,
+                    key="card_btn_trash",
+                    help=hide_help,
+                    use_container_width=True,
+                ):
+                    toggle_candidate_status(cand, STATUS_HIDDEN)
+                    st.rerun()
+
+            with nav_c4:
+                if st.button(
+                    "📢",
+                    key="card_btn_loud",
+                    help="Предложить находку в Музей акростихов",
+                    use_container_width=True,
+                ):
+                    open_museum_dialog(cand, level_label)
+
+            with nav_c5:
+                st.button(
+                    "→",
+                    disabled=not has_next,
+                    help="Следующая находка",
+                    use_container_width=True,
+                    key="btn_next_cand",
+                    on_click=nav_to_candidate,
+                    args=(current_sel_idx + 1,),
+                )
+
+        # Горячие клавиши: стрелки влево и вправо
         components.html(
             """
             <script>
             (function() {
                 try {
                     const pDoc = window.parent.document;
-                    const marker = pDoc.getElementById('acro-nav-marker');
-                    if (marker) {
-                        const parent = marker.closest('[data-testid="stElementContainer"]');
-                        if (parent && parent.nextElementSibling) {
-                            parent.nextElementSibling.classList.add('acro-nav-row');
-                        }
-                    }
-
                     if (window.parent._acro_helpers_installed) return;
                     window.parent._acro_helpers_installed = true;
 
                     pDoc.addEventListener('keydown', function(e) {
                         const active = pDoc.activeElement;
                         const tag = active ? active.tagName.toUpperCase() : '';
-                        if (tag === 'INPUT' || tag === 'TEXTAREA' || (active && active.isContentEditable)) return;
+
+                        if (
+                            tag === 'INPUT' ||
+                            tag === 'TEXTAREA' ||
+                            (active && active.isContentEditable)
+                        ) return;
+
+                        let selector = null;
                         if (e.key === 'ArrowLeft') {
-                            const allBtns = Array.from(pDoc.querySelectorAll('button'));
-                            const pBtn = allBtns.find(b => b.innerText && b.innerText.includes('Предыдущая') && !b.disabled);
-                            if (pBtn) { e.preventDefault(); pBtn.click(); }
+                            selector = '.st-key-btn_prev_cand button';
                         } else if (e.key === 'ArrowRight') {
-                            const allBtns = Array.from(pDoc.querySelectorAll('button'));
-                            const nBtn = allBtns.find(b => b.innerText && b.innerText.includes('Следующая') && !b.disabled);
-                            if (nBtn) { e.preventDefault(); nBtn.click(); }
+                            selector = '.st-key-btn_next_cand button';
+                        }
+
+                        if (selector) {
+                            const btn = pDoc.querySelector(selector);
+                            if (btn && !btn.disabled) {
+                                e.preventDefault();
+                                btn.click();
+                            }
                         }
                     });
-                } catch(err) {}
+                } catch (err) {}
             })();
             </script>
             """,
