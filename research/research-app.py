@@ -29,7 +29,7 @@ from acrofinder.stats import calculate_surprisal
 st.set_page_config(
     page_title="Acrofinder Research Viewer",
     page_icon="🔎",
-    layout="centered",
+    layout="wide",
 )
 
 st.markdown(
