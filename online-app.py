@@ -150,6 +150,51 @@ st.markdown(
         @media (max-width: 768px) {
             .st-key-acro_morph {
             display: none !important;
+       
+        
+        /* Социальная панель (лайки, шейр, просмотры, поиски) в одну строку на всех экранах */
+        .st-key-acro_social [data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            gap: 6px !important;
+            overflow-x: auto !important;
+            scrollbar-width: none !important;
+        }
+        .st-key-acro_social [data-testid="stHorizontalBlock"]::-webkit-scrollbar {
+            display: none !important;
+        }
+        .st-key-acro_social [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 0 0 auto !important;
+            width: auto !important;
+            min-width: 0 !important;
+        }
+        .st-key-acro_social .stButton button,
+        .st-key-acro_social [data-testid="stPopover"] > button {
+            padding: 2px 10px !important;
+            height: 34px !important;
+            min-height: 34px !important;
+            line-height: 1 !important;
+            white-space: nowrap !important;
+            border-radius: 6px !important;
+            font-size: 13px !important;
+        }
+        .acro-stat-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0 8px;
+            height: 34px;
+            background: rgba(128, 128, 128, 0.07);
+            border: 1px solid rgba(128, 128, 128, 0.18);
+            border-radius: 6px;
+            font-size: 12.5px;
+            color: #555;
+            white-space: nowrap;
+            user-select: none;
+            box-sizing: border-box;
+        }
     }
 }
     </style>
@@ -632,10 +677,17 @@ def submit_to_google_form(cand: dict, level_label: str, author_contact: str, sou
 
 import json
 
+def get_safe_secret(key: str, default=None):
+    """Безопасно извлекает секрет, не вызывая StreamlitSecretNotFoundError при локальном запуске."""
+    try:
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
+
 def redis_cmd(command: str, *args):
     """Выполняет команду Redis через защищенный REST API Upstash."""
-    url = st.secrets.get("UPSTASH_REDIS_REST_URL")
-    token = st.secrets.get("UPSTASH_REDIS_REST_TOKEN")
+    url = get_safe_secret("UPSTASH_REDIS_REST_URL")
+    token = get_safe_secret("UPSTASH_REDIS_REST_TOKEN")
     if not url or not token:
         return None
     endpoint = f"{url.rstrip('/')}/{command}/" + "/".join(urllib.parse.quote(str(a)) for a in args)
@@ -653,7 +705,7 @@ def fetch_project_stats(client_id: str):
     searches = redis_cmd("GET", "acro_searches") or 0
     likes_count = redis_cmd("SCARD", "acro_likes_users") or 0
     has_liked = False
-    if client_id:
+    if client_id and get_safe_secret("UPSTASH_REDIS_REST_URL"):
         has_liked = bool(redis_cmd("SISMEMBER", "acro_likes_users", client_id))
     return {
         "views": int(views),
@@ -721,72 +773,68 @@ stats = st.session_state.app_stats
 is_liked = stats.get("has_liked", False)
 likes_cnt = stats.get("likes", 0)
 
-# Разметка панели социалки
-soc_c1, soc_c2, soc_c3 = st.columns([1.1, 1.3, 3.4], gap="small")
-
-with soc_c1:
-    # Белое (контурное) сердце если не стоит, красное если поставлено
-    like_icon = "❤️" if is_liked else "🤍"
-    like_btn_label = f"{like_icon} {likes_cnt}"
-    like_tooltip = "Убрать отметку «Нравится»" if is_liked else "Поставить лайк проекту"
+with st.container(key="acro_social"):
+    c_like, c_share, c_stats = st.columns([1, 1, 1], gap="small")
     
-    if st.button(like_btn_label, help=like_tooltip, use_container_width=True, key="btn_project_like"):
-        if current_client_id:
-            toggle_browser_like(current_client_id, is_liked)
-            # Мгновенно обновляем локальное состояние
+    with c_like:
+        like_icon = "❤️" if is_liked else "🤍"
+        like_btn_label = f"{like_icon} {likes_cnt}"
+        like_tooltip = "Убрать отметку «Нравится»" if is_liked else "Поставить лайк проекту"
+        
+        if st.button(like_btn_label, help=like_tooltip, key="btn_project_like"):
+            if current_client_id:
+                toggle_browser_like(current_client_id, is_liked)
             st.session_state.app_stats["has_liked"] = not is_liked
             st.session_state.app_stats["likes"] += (-1 if is_liked else 1)
             if not is_liked:
-                st.toast("Спасибо за лайк! ❤️", icon="🎉")
+                st.toast("Так неожиданно и приятно...", icon="❤️")
             st.rerun()
 
-with soc_c2:
-    with st.popover("🔗 Поделиться", use_container_width=True):
-        st.markdown("<div style='font-size:13px; font-weight:600; margin-bottom:8px;'>Рассказать о проекте</div>", unsafe_allow_html=True)
-        # Чистый URL без идентификаторов
-        app_url = "https://acrofinder.streamlit.app"  # Укажи точный публичный адрес
-        share_msg = urllib.parse.quote("Acrofinder — поиск скрытых акростихов и шифров в текстах 🔎\n")
-        tg_url = f"https://t.me/share/url?url={app_url}&text={share_msg}"
+    with c_share:
+        with st.popover("🔗 Поделиться"):
+            st.markdown("<div style='font-size:13px; font-weight:600; margin-bottom:8px;'>Рассказать о проекте:</div>", unsafe_allow_html=True)
+            app_url = "https://acrofinder.streamlit.app"
+            share_msg = urllib.parse.quote("Acrofinder — поиск скрытых акростихов и шифров в текстах 🔎\n")
+            tg_url = f"https://t.me/share/url?url={app_url}&text={share_msg}"
 
-        # Кнопка отправки в Telegram
+            st.markdown(
+                f"""
+                <a href="{tg_url}" target="_blank" style="text-decoration: none;">
+                    <div style="background: #229ED9; color: white; text-align: center; padding: 7px 10px; 
+                                border-radius: 6px; font-size: 13px; font-weight: 500; margin-bottom: 8px;">
+                        ✈️ Отправить в Telegram
+                    </div>
+                </a>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            if st.button("📋 Скопировать ссылку", use_container_width=True, key="btn_copy_share"):
+                record_stat("shares")
+                components.html(
+                    f"""
+                    <script>
+                    navigator.clipboard.writeText("{app_url}");
+                    </script>
+                    """,
+                    height=0,
+                    width=0,
+                )
+                st.toast("Ссылка на проект скопирована!", icon="📋")
+
+    with c_stats:
+        v_str = f"{stats['views']:,}".replace(",", " ")
+        s_str = f"{stats['searches']:,}".replace(",", " ")
         st.markdown(
             f"""
-            <a href="{tg_url}" target="_blank" style="text-decoration: none;">
-                <div style="background: #229ED9; color: white; text-align: center; padding: 7px 10px; 
-                            border-radius: 6px; font-size: 13px; font-weight: 500; margin-bottom: 8px;">
-                    ✈️ Отправить в Telegram
-                </div>
-            </a>
+            <div style="display: flex; gap: 6px; align-items: center;">
+                <span class="acro-stat-pill" title="Просмотры страницы">👁 {v_str}</span>
+                <span class="acro-stat-pill" title="Выполнено поисков">🔎 {s_str}</span>
+            </div>
             """,
             unsafe_allow_html=True,
         )
 
-        # Кнопка копирования ссылки
-        if st.button("📋 Скопировать ссылку", use_container_width=True, key="btn_copy_share"):
-            record_stat("shares")  # тихо считаем в базу
-            components.html(
-                f"""
-                <script>
-                navigator.clipboard.writeText("{app_url}");
-                </script>
-                """,
-                height=0,
-                width=0,
-            )
-            st.toast("Ссылка на проект скопирована!", icon="📋")
-
-with soc_c3:
-    v_str = f"{stats['views']:,}".replace(",", " ")
-    s_str = f"{stats['searches']:,}".replace(",", " ")
-    st.markdown(
-        f"""
-        <div style="display: flex; align-items: center; height: 100%; font-size: 13px; color: #666; gap: 14px; padding-left: 4px;">
-            <span>👁 {v_str}</span>
-            <span>🔎 {s_str}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
 st.markdown("<div style='margin-bottom: 6px;'></div>", unsafe_allow_html=True)
 
@@ -1252,7 +1300,7 @@ def open_museum_dialog(cand: dict, level_label: str):
     cand_uid = f"{cand['word']}_{cand['start_pos']}_{cand['level']}_{cand.get('source_file','')}"
 
     if cand_uid in st.session_state.submitted_cand_uids:
-        st.success("🎉 Спасибо! Эта находка уже отправлена в Музей акростихов.")
+        st.success("Спасибо! Эта находка уже отправлена в Музей акростихов.")
         return
 
     src_raw = cand.get("source_file") or ""
