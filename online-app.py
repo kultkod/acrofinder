@@ -1,5 +1,6 @@
 """Онлайн-демонстрация Acrofinder для поиска акростихов и скрытых шифров."""
 
+import base64
 import csv
 import html
 from html.parser import HTMLParser
@@ -80,51 +81,57 @@ st.markdown(
             touch-action: manipulation !important;
             -webkit-tap-highlight-color: rgba(0,0,0,0.1);
         }
-        /* Кнопка-дискетка без рамок */
-        .acro-csv-btn button {
-            background: none !important;
-            border: none !important;
-            box-shadow: none !important;
-            padding: 0 !important;
-            font-size: 22px !important;
-            min-height: 0 !important;
-            height: auto !important;
-            line-height: 1 !important;
-            cursor: pointer !important;
-        }
-        .acro-csv-btn button:hover {
-            opacity: 0.7;
-            background: none !important;
-        }
-        @media (max-width: 640px) {
-            .acro-csv-col {
+        /* 1. Скрытие морфологии и дискеты CSV на мобильных экранах */
+        @media (max-width: 768px) {
+            .acro-csv-desktop {
+                display: none !important;
+            }
+            div[data-testid="stElementContainer"]:has(#acro-morph-marker) + div[data-testid="stExpander"],
+            div[data-testid="stElementContainer"]:has(#acro-morph-marker) {
                 display: none !important;
             }
         }
-        /* Принудительная горизонтальная строка для кнопок навигации карточки */
-        .acro-nav-row {
+
+        /* 2. Принудительно ровная строка кнопок навигации без вылета за экран */
+        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"],
+        div[data-testid="stHorizontalBlock"].acro-nav-row {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
-            align-items: center !important;
+            align-items: stretch !important;
             justify-content: space-between !important;
             gap: 4px !important;
+            width: 100% !important;
+            margin-bottom: 8px !important;
         }
-        .acro-nav-row > div[data-testid="column"] {
+        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
+        div[data-testid="stHorizontalBlock"].acro-nav-row > div[data-testid="column"] {
             min-width: 0 !important;
-            flex: 1 1 auto !important;
-            width: auto !important;
+            flex-shrink: 1 !important;
             padding: 0 !important;
+            margin: 0 !important;
         }
-        .acro-nav-row button {
-            padding: 4px 6px !important;
+        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton,
+        div[data-testid="stHorizontalBlock"].acro-nav-row .stButton {
+            width: 100% !important;
+        }
+        div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton > button,
+        div[data-testid="stHorizontalBlock"].acro-nav-row .stButton > button {
+            width: 100% !important;
+            min-width: 0 !important;
+            padding: 6px 2px !important;
             font-size: 13px !important;
-            white-space: nowrap !important;
+            line-height: 1.2 !important;
+            display: flex !important;
+            justify-content: center !important;
+            align-items: center !important;
         }
         @media (max-width: 480px) {
-            .acro-nav-row button {
-                font-size: 11.5px !important;
-                padding: 4px 3px !important;
+            div[data-testid="stElementContainer"]:has(#acro-nav-marker) + div[data-testid="stHorizontalBlock"] .stButton > button,
+            div[data-testid="stHorizontalBlock"].acro-nav-row .stButton > button {
+                font-size: 11px !important;
+                padding: 5px 1px !important;
+                letter-spacing: -0.3px !important;
             }
         }
     </style>
@@ -942,7 +949,7 @@ with st.container(border=True):
             "<div style='margin-top: 10px; padding: 9px 12px; border-radius: 6px; "
             "background-color: rgba(46, 125, 50, 0.09); border: 1px solid rgba(46, 125, 50, 0.25); "
             "color: #2e7d32; font-size: 13px; text-align: center; font-weight: 500;'>"
-            "✅ Поиск выполнен. Таблица находок выведена ниже, под блоком управления таблицей."
+            "✅ Поиск выполнен. Таблица находок выведена ниже под блоком управления таблицей."
             "</div>",
             unsafe_allow_html=True,
         )
@@ -1204,7 +1211,7 @@ if raw_results is not None and raw_morphology is not None:
     with st.container(border=True):
         st.markdown("##### Управление таблицей")
         
-        # 1. Всегда на виду: Сортировка и поиск слова
+        # 1. Сортировка и поиск слова (всегда на виду)
         t_col1, t_col2 = st.columns([2.0, 1.4], gap="medium")
         with t_col1:
             sort_options = (
@@ -1223,7 +1230,7 @@ if raw_results is not None and raw_morphology is not None:
         with t_col2:
             f_word = st.text_input("Искать слово:", placeholder="Слово или часть...")
 
-        # 2. Свёрнуто в кат: Фильтры находок
+        # 2. Фильтры находок (свёрнуты)
         with st.expander("⚙️ Фильтры находок", expanded=False):
             f_col1, f_col2 = st.columns(2, gap="medium")
             with f_col1:
@@ -1256,8 +1263,9 @@ if raw_results is not None and raw_morphology is not None:
                 if meta.get("phrase_mode") != "Искать только из 1 слова":
                     show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
 
-        # 3. Свёрнуто в кат: Морфологические фильтры
+        # 3. Морфологические фильтры (скрываются на мобильных через acro-morph-marker)
         if is_ru_supported:
+            st.markdown('<div id="acro-morph-marker"></div>', unsafe_allow_html=True)
             with st.expander("🔤 Морфологические фильтры", expanded=False):
                 pos_noun_val = st.session_state.get("chk_pos_noun", True)
                 pos_name_val = st.session_state.get("chk_pos_name", True)
@@ -1391,29 +1399,21 @@ if raw_results is not None and raw_morphology is not None:
     elif sort_mode == "По длине слова (сначала длинные)":
         filtered.sort(key=lambda x: get_candidate_letter_count(x[1]), reverse=True)
 
-    # Заголовок таблицы с живым счётчиком и иконкой-дискетой справа
-    st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
-    try:
-        tbl_hdr_l, tbl_hdr_r = st.columns([0.9, 0.1], vertical_alignment="bottom")
-    except TypeError:
-        tbl_hdr_l, tbl_hdr_r = st.columns([0.9, 0.1])
+    # Заголовок таблицы и дискетка CSV inline (на мобильных дискетка скрыта через .acro-csv-desktop)
+    visible_rows = [c for _, c, _ in filtered]
+    b64_csv = base64.b64encode(make_csv_bytes(visible_rows)).decode()
+    csv_href = f"data:text/csv;base64,{b64_csv}"
+    
+    header_html = (
+        f'<div style="display: flex; align-items: center; gap: 10px; margin-top: 14px; margin-bottom: 2px;">'
+        f'<h4 style="margin: 0; padding: 0;">Таблица находок ({len(filtered):,})</h4>'
+        f'<a href="{csv_href}" download="acrofinder_findings.csv" class="acro-csv-desktop" '
+        f'title="Скачать таблицу в CSV" style="text-decoration: none; font-size: 20px; line-height: 1; cursor: pointer;">💾</a>'
+        f'</div>'
+    ).replace(",", " ")
 
-    with tbl_hdr_l:
-        st.markdown(f"#### Таблица находок ({len(filtered):,})".replace(",", " "))
-        st.caption("Для выделенной находки под таблицей показывается подробная карточка.")
-    with tbl_hdr_r:
-        if filtered:
-            visible_rows = [c for _, c, _ in filtered]
-            st.markdown('<div class="acro-csv-col acro-csv-btn">', unsafe_allow_html=True)
-            st.download_button(
-                label="💾",
-                data=make_csv_bytes(visible_rows),
-                file_name="acrofinder_findings.csv",
-                mime="text/csv",
-                help="Скачать таблицу в CSV",
-                key="btn_download_csv_icon",
-            )
-            st.markdown('</div>', unsafe_allow_html=True)
+    st.markdown(header_html, unsafe_allow_html=True)
+    st.caption("Для выделенной находки под таблицей показывается подробная карточка.")
 
     # Автовыбор 1-й строки по умолчанию
     table_state = st.session_state.get("results_table", {})
@@ -1498,8 +1498,9 @@ if raw_results is not None and raw_morphology is not None:
             unsafe_allow_html=True,
         )
 
-        # 2. Неразрывная строка кнопок: Предыдущая · ⭐ · 🚫 · 📢 · Следующая
-        nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns([1.8, 0.7, 0.7, 0.7, 1.8], gap="small")
+        # 2. Неразрывная строка кнопок с якорем для стилей
+        st.markdown('<div id="acro-nav-marker"></div>', unsafe_allow_html=True)
+        nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns([2.2, 1.0, 1.0, 1.0, 2.2], gap="small")
         has_prev = current_sel_idx > 0
         has_next = current_sel_idx < total_items - 1
 
@@ -1536,21 +1537,18 @@ if raw_results is not None and raw_morphology is not None:
                 args=(current_sel_idx + 1,),
             )
 
-        # Скрипт горячих клавиш и удержания мобильной строки в ряд
+        # Горячие клавиши (стрелки) и поддержка мобильной верстки
         components.html(
             """
             <script>
             (function() {
                 try {
                     const pDoc = window.parent.document;
-                    
-                    // Обеспечиваем неразрывную горизонтальную строку кнопок на мобильных
-                    const btns = Array.from(pDoc.querySelectorAll('button'));
-                    const prevBtn = btns.find(b => b.innerText && b.innerText.includes('Предыдущая'));
-                    if (prevBtn) {
-                        const hBlock = prevBtn.closest('[data-testid="stHorizontalBlock"]');
-                        if (hBlock && !hBlock.classList.contains('acro-nav-row')) {
-                            hBlock.classList.add('acro-nav-row');
+                    const marker = pDoc.getElementById('acro-nav-marker');
+                    if (marker) {
+                        const parent = marker.closest('[data-testid="stElementContainer"]');
+                        if (parent && parent.nextElementSibling) {
+                            parent.nextElementSibling.classList.add('acro-nav-row');
                         }
                     }
 
@@ -1579,7 +1577,7 @@ if raw_results is not None and raw_morphology is not None:
             width=0,
         )
 
-        # Сама карточка находки (кнопки вынесены наверх)
+        # Детальная карточка находки
         with st.container(border=True):
             status_icon = " ⭐" if cand["status"] == STATUS_FAVORITE else (" 🚫" if cand["status"] == STATUS_HIDDEN else "")
             st.markdown(
