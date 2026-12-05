@@ -80,6 +80,53 @@ st.markdown(
             touch-action: manipulation !important;
             -webkit-tap-highlight-color: rgba(0,0,0,0.1);
         }
+        /* Кнопка-дискетка без рамок */
+        .acro-csv-btn button {
+            background: none !important;
+            border: none !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+            font-size: 22px !important;
+            min-height: 0 !important;
+            height: auto !important;
+            line-height: 1 !important;
+            cursor: pointer !important;
+        }
+        .acro-csv-btn button:hover {
+            opacity: 0.7;
+            background: none !important;
+        }
+        @media (max-width: 640px) {
+            .acro-csv-col {
+                display: none !important;
+            }
+        }
+        /* Принудительная горизонтальная строка для кнопок навигации карточки */
+        .acro-nav-row {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 4px !important;
+        }
+        .acro-nav-row > div[data-testid="column"] {
+            min-width: 0 !important;
+            flex: 1 1 auto !important;
+            width: auto !important;
+            padding: 0 !important;
+        }
+        .acro-nav-row button {
+            padding: 4px 6px !important;
+            font-size: 13px !important;
+            white-space: nowrap !important;
+        }
+        @media (max-width: 480px) {
+            .acro-nav-row button {
+                font-size: 11.5px !important;
+                padding: 4px 3px !important;
+            }
+        }
     </style>
     """,
     unsafe_allow_html=True,
@@ -869,7 +916,36 @@ with st.container(border=True):
         chosen_levels.append("paragraph")
 
     st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
     btn_start = st.button("Начать поиск", type="primary", use_container_width=True)
+
+    # Сигнатура текущих полей ввода (для автоочистки уведомления при любом изменении)
+    cur_inputs_sig = (
+        input_type,
+        st.session_state.get("pasted_text", "") if input_type == "Вставить текст" else st.session_state.get("url_input", ""),
+        uploaded_file.name if (input_type == "Загрузить файл" and uploaded_file) else "",
+        cur_min_len,
+        cur_lang,
+        tuple(sorted(cur_lvls)),
+        allow_phrases,
+        custom_words_raw.strip(),
+        custom_mode,
+        w_start_sent,
+        w_within_sent,
+        s_start_line,
+        s_within_line,
+    )
+
+    # Показываем сообщение о завершении только если поля не трогали после поиска
+    if st.session_state.get("last_completed_search_sig") == cur_inputs_sig:
+        st.markdown(
+            "<div style='margin-top: 10px; padding: 9px 12px; border-radius: 6px; "
+            "background-color: rgba(46, 125, 50, 0.09); border: 1px solid rgba(46, 125, 50, 0.25); "
+            "color: #2e7d32; font-size: 13px; text-align: center; font-weight: 500;'>"
+            "✅ Поиск выполнен. Таблица находок выведена ниже, под блоком управления таблицей."
+            "</div>",
+            unsafe_allow_html=True,
+        )
 
 # -----------------------------------------------------------------------------
 # 7. ЛОГИКА СКАНИРОВАНИЯ
@@ -878,7 +954,6 @@ if btn_start:
     try:
         if not chosen_levels:
             raise ValueError("Выберите хотя бы один уровень поиска (Word, Sentence или Paragraph).")
-
         if input_type == "По ссылке (URL)":
             raw_url = st.session_state.get("url_input", "").strip()
             if not raw_url:
@@ -888,7 +963,6 @@ if btn_start:
             if not text_to_process:
                 raise ValueError("На указанной странице не найдено печатного текста.")
             source_display_name = raw_url
-
         if not text_to_process:
             raise ValueError("Нет текста для анализа! Вставьте текст, укажите ссылку или выберите пример.")
 
@@ -927,7 +1001,6 @@ if btn_start:
 
         target_word_counts = [1, 2, 3] if allow_phrases else [1]
         phrase_mode_desc = "Искать также из нескольких слов" if allow_phrases else "Искать только из 1 слова"
-
         all_candidates = []
         with st.spinner("Ищем акростихи..."):
             for target_wc in target_word_counts:
@@ -978,6 +1051,8 @@ if btn_start:
             "sentence_start_at_line": s_start_line,
             "sentence_within_line": s_within_line,
         }
+        # Запоминаем сигнатуру успешно выполненного поиска
+        st.session_state["last_completed_search_sig"] = cur_inputs_sig
         st.rerun()
 
     except Exception as exc:
@@ -1128,9 +1203,10 @@ if raw_results is not None and raw_morphology is not None:
     # Фильтры над таблицей
     with st.container(border=True):
         st.markdown("##### Управление таблицей")
-        tb_col1, tb_col2, tb_col3 = st.columns([2.3, 1.3, 1.8])
         
-        with tb_col1:
+        # 1. Всегда на виду: Сортировка и поиск слова
+        t_col1, t_col2 = st.columns([2.0, 1.4], gap="medium")
+        with t_col1:
             sort_options = (
                 ["По степени неслучайности (сначала редкие)", "По длине слова (сначала длинные)"]
                 if is_ru_supported else ["По длине слова (сначала длинные)"]
@@ -1144,41 +1220,45 @@ if raw_results is not None and raw_morphology is not None:
                     "тем менее вероятно случайное выпадение сочетания букв."
                 ),
             )
-            f_word = st.text_input("Искать слово:", placeholder="Слово или его часть...")
+        with t_col2:
+            f_word = st.text_input("Искать слово:", placeholder="Слово или часть...")
 
-        with tb_col2:
-            st.markdown("**Показывать находки на уровне:**")
-            tbl_show_para = st.checkbox("Paragraph", value=True, key="tbl_para")
-            tbl_show_sent = st.checkbox("Sentence", value=True, key="tbl_sent")
-            tbl_show_word = st.checkbox("Word", value=True, key="tbl_word")
-            table_active_levels = set()
-            if tbl_show_word:
-                table_active_levels.add("word")
-            if tbl_show_sent:
-                table_active_levels.add("sentence")
-            if tbl_show_para:
-                table_active_levels.add("paragraph")
+        # 2. Свёрнуто в кат: Фильтры находок
+        with st.expander("⚙️ Фильтры находок", expanded=False):
+            f_col1, f_col2 = st.columns(2, gap="medium")
+            with f_col1:
+                st.markdown("**Показывать находки на уровне:**")
+                tbl_show_para = st.checkbox("Paragraph", value=True, key="tbl_para")
+                tbl_show_sent = st.checkbox("Sentence", value=True, key="tbl_sent")
+                tbl_show_word = st.checkbox("Word", value=True, key="tbl_word")
+                table_active_levels = set()
+                if tbl_show_word:
+                    table_active_levels.add("word")
+                if tbl_show_sent:
+                    table_active_levels.add("sentence")
+                if tbl_show_para:
+                    table_active_levels.add("paragraph")
 
-        with tb_col3:
-            st.markdown("**Показывать находки со статусом:**")
-            st_show_new = st.checkbox("Без статуса", value=True, key="st_show_new")
-            st_show_fav = st.checkbox("⭐ Избранное", value=True, key="st_show_fav")
-            st_show_hid = st.checkbox("🚫 Скрытое", value=False, key="st_show_hid")
-            st_hide_noise = False
-            if is_ru_supported:
-                st_hide_noise = st.checkbox(
-                    "Скрыть стоп-слова",
-                    value=False,
-                    key="st_hide_noise",
-                    help='Скрыть высокочастотные слова, которые чаще всего являются случайным совпадениями ("вопрос", "поспи", "понос" и др.)',
-                )
-            show_only_chains = False
-            if meta.get("phrase_mode") != "Искать только из 1 слова":
-                show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
+            with f_col2:
+                st.markdown("**Показывать находки со статусом:**")
+                st_show_new = st.checkbox("Без статуса", value=True, key="st_show_new")
+                st_show_fav = st.checkbox("⭐ Избранное", value=True, key="st_show_fav")
+                st_show_hid = st.checkbox("🚫 Скрытое", value=False, key="st_show_hid")
+                st_hide_noise = False
+                if is_ru_supported:
+                    st_hide_noise = st.checkbox(
+                        "Скрыть стоп-слова",
+                        value=False,
+                        key="st_hide_noise",
+                        help='Скрыть высокочастотные слова, которые чаще всего являются случайным совпадениями ("вопрос", "поспи", "понос" и др.)',
+                    )
+                show_only_chains = False
+                if meta.get("phrase_mode") != "Искать только из 1 слова":
+                    show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
 
-        # Морфология (для русского языка)
+        # 3. Свёрнуто в кат: Морфологические фильтры
         if is_ru_supported:
-            with st.expander("Морфология", expanded=False):
+            with st.expander("🔤 Морфологические фильтры", expanded=False):
                 pos_noun_val = st.session_state.get("chk_pos_noun", True)
                 pos_name_val = st.session_state.get("chk_pos_name", True)
                 pos_adj_val = st.session_state.get("chk_pos_adj", True)
@@ -1311,24 +1391,31 @@ if raw_results is not None and raw_morphology is not None:
     elif sort_mode == "По длине слова (сначала длинные)":
         filtered.sort(key=lambda x: get_candidate_letter_count(x[1]), reverse=True)
 
-    # Заголовок таблицы с живым счётчиком и кнопкой-дискетой справа
+    # Заголовок таблицы с живым счётчиком и иконкой-дискетой справа
     st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
-    tbl_hdr_l, tbl_hdr_r = st.columns([3.8, 1.2])
+    try:
+        tbl_hdr_l, tbl_hdr_r = st.columns([0.9, 0.1], vertical_alignment="bottom")
+    except TypeError:
+        tbl_hdr_l, tbl_hdr_r = st.columns([0.9, 0.1])
+
     with tbl_hdr_l:
         st.markdown(f"#### Таблица находок ({len(filtered):,})".replace(",", " "))
         st.caption("Для выделенной находки под таблицей показывается подробная карточка.")
     with tbl_hdr_r:
         if filtered:
             visible_rows = [c for _, c, _ in filtered]
+            st.markdown('<div class="acro-csv-col acro-csv-btn">', unsafe_allow_html=True)
             st.download_button(
-                label="💾 Скачать CSV",
+                label="💾",
                 data=make_csv_bytes(visible_rows),
                 file_name="acrofinder_findings.csv",
                 mime="text/csv",
-                use_container_width=True,
+                help="Скачать таблицу в CSV",
+                key="btn_download_csv_icon",
             )
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    # Гарантируем выделение 1-й строки по умолчанию
+    # Автовыбор 1-й строки по умолчанию
     table_state = st.session_state.get("results_table", {})
     selected_rows = table_state.get("selection", {}).get("rows", [])
     if (not selected_rows or selected_rows[0] >= len(filtered)) and filtered:
@@ -1392,7 +1479,7 @@ if raw_results is not None and raw_morphology is not None:
         )
 
     # -------------------------------------------------------------------------
-    # 9. ДЕТАЛЬНАЯ КАРТОЧКА НАХОДКИ И НАВИГАЦИЯ
+    # 9. НАВИГАЦИЯ И ДЕТАЛЬНАЯ КАРТОЧКА НАХОДКИ
     # -------------------------------------------------------------------------
     if target_cand is not None and current_sel_idx is not None and target_morph is not None:
         cand = target_cand
@@ -1402,10 +1489,21 @@ if raw_results is not None and raw_morphology is not None:
         cand_uid = f"{cand['word']}_{cand['start_pos']}_{cand['level']}_{cand.get('source_file','')}"
 
         st.divider()
-        nav_col1, nav_col2, nav_col3 = st.columns([1.6, 2.0, 1.6])
+
+        # 1. Заголовок навигации
+        st.markdown(
+            f"<div style='text-align: center; font-size: 14px; color: #555; margin-bottom: 6px;'>"
+            f"Находка <b>{current_sel_idx + 1}</b> из <b>{total_items}</b>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+        # 2. Неразрывная строка кнопок: Предыдущая · ⭐ · 🚫 · 📢 · Следующая
+        nav_c1, nav_c2, nav_c3, nav_c4, nav_c5 = st.columns([1.8, 0.7, 0.7, 0.7, 1.8], gap="small")
         has_prev = current_sel_idx > 0
         has_next = current_sel_idx < total_items - 1
-        with nav_col1:
+
+        with nav_c1:
             st.button(
                 "← Предыдущая",
                 disabled=not has_prev,
@@ -1414,14 +1512,21 @@ if raw_results is not None and raw_morphology is not None:
                 on_click=nav_to_candidate,
                 args=(current_sel_idx - 1,),
             )
-        with nav_col2:
-            st.markdown(
-                f"<div style='text-align: center; font-size: 14px; color: #555; padding-top: 6px;'>"
-                f"Находка <b>{current_sel_idx + 1}</b> из <b>{total_items}</b>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with nav_col3:
+        with nav_c2:
+            fav_help = "Убрать из избранного" if cand["status"] == STATUS_FAVORITE else "В избранное"
+            if st.button("⭐", key="card_btn_star", help=fav_help, use_container_width=True):
+                toggle_candidate_status(cand, STATUS_FAVORITE)
+                st.rerun()
+        with nav_c3:
+            hide_icon = "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
+            hide_help = "Показать (убрать из скрытых)" if cand["status"] == STATUS_HIDDEN else "Скрыть"
+            if st.button(hide_icon, key="card_btn_trash", help=hide_help, use_container_width=True):
+                toggle_candidate_status(cand, STATUS_HIDDEN)
+                st.rerun()
+        with nav_c4:
+            if st.button("📢", key="card_btn_loud", help="Поделиться находкой / предложить в Музей", use_container_width=True):
+                open_museum_dialog(cand, level_label)
+        with nav_c5:
             st.button(
                 "Следующая →",
                 disabled=not has_next,
@@ -1431,27 +1536,39 @@ if raw_results is not None and raw_morphology is not None:
                 args=(current_sel_idx + 1,),
             )
 
-        # Скрипт горячих клавиш (стрелки влево/вправо)
+        # Скрипт горячих клавиш и удержания мобильной строки в ряд
         components.html(
             """
             <script>
             (function() {
                 try {
                     const pDoc = window.parent.document;
+                    
+                    // Обеспечиваем неразрывную горизонтальную строку кнопок на мобильных
+                    const btns = Array.from(pDoc.querySelectorAll('button'));
+                    const prevBtn = btns.find(b => b.innerText && b.innerText.includes('Предыдущая'));
+                    if (prevBtn) {
+                        const hBlock = prevBtn.closest('[data-testid="stHorizontalBlock"]');
+                        if (hBlock && !hBlock.classList.contains('acro-nav-row')) {
+                            hBlock.classList.add('acro-nav-row');
+                        }
+                    }
+
                     if (window.parent._acro_helpers_installed) return;
                     window.parent._acro_helpers_installed = true;
+
                     pDoc.addEventListener('keydown', function(e) {
                         const active = pDoc.activeElement;
                         const tag = active ? active.tagName.toUpperCase() : '';
                         if (tag === 'INPUT' || tag === 'TEXTAREA' || (active && active.isContentEditable)) return;
                         if (e.key === 'ArrowLeft') {
-                            const btns = Array.from(pDoc.querySelectorAll('button'));
-                            const prevBtn = btns.find(b => b.innerText && b.innerText.includes('Предыдущая') && !b.disabled);
-                            if (prevBtn) { e.preventDefault(); prevBtn.click(); }
+                            const allBtns = Array.from(pDoc.querySelectorAll('button'));
+                            const pBtn = allBtns.find(b => b.innerText && b.innerText.includes('Предыдущая') && !b.disabled);
+                            if (pBtn) { e.preventDefault(); pBtn.click(); }
                         } else if (e.key === 'ArrowRight') {
-                            const btns = Array.from(pDoc.querySelectorAll('button'));
-                            const nextBtn = btns.find(b => b.innerText && b.innerText.includes('Следующая') && !b.disabled);
-                            if (nextBtn) { e.preventDefault(); nextBtn.click(); }
+                            const allBtns = Array.from(pDoc.querySelectorAll('button'));
+                            const nBtn = allBtns.find(b => b.innerText && b.innerText.includes('Следующая') && !b.disabled);
+                            if (nBtn) { e.preventDefault(); nBtn.click(); }
                         }
                     });
                 } catch(err) {}
@@ -1462,32 +1579,15 @@ if raw_results is not None and raw_morphology is not None:
             width=0,
         )
 
+        # Сама карточка находки (кнопки вынесены наверх)
         with st.container(border=True):
-            card_top_l, card_top_r = st.columns([3.5, 1.7])
             status_icon = " ⭐" if cand["status"] == STATUS_FAVORITE else (" 🚫" if cand["status"] == STATUS_HIDDEN else "")
-            with card_top_l:
-                st.markdown(
-                    f"<div style='font-size: 28px; font-weight: bold; color: #2e7d32; line-height: 1.2;'>"
-                    f"{cand['word'].upper()}{status_icon}"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
-            with card_top_r:
-                btn_c1, btn_c2, btn_c3 = st.columns(3)
-                with btn_c1:
-                    fav_help = "Убрать из избранного" if cand["status"] == STATUS_FAVORITE else "В избранное"
-                    if st.button("⭐", key="card_btn_star", help=fav_help, use_container_width=True):
-                        toggle_candidate_status(cand, STATUS_FAVORITE)
-                        st.rerun()
-                with btn_c2:
-                    hide_icon = "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
-                    hide_help = "Показать (убрать из скрытых)" if cand["status"] == STATUS_HIDDEN else "Скрыть"
-                    if st.button(hide_icon, key="card_btn_trash", help=hide_help, use_container_width=True):
-                        toggle_candidate_status(cand, STATUS_HIDDEN)
-                        st.rerun()
-                with btn_c3:
-                    if st.button("📢", key="card_btn_loud", help="Поделиться находкой / предложить в Музей", use_container_width=True):
-                        open_museum_dialog(cand, level_label)
+            st.markdown(
+                f"<div style='font-size: 28px; font-weight: bold; color: #2e7d32; line-height: 1.2; margin-bottom: 2px;'>"
+                f"{cand['word'].upper()}{status_icon}"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
 
             words_info = f"<b>Слов во фразе:</b> {len(cand['words'])}   ·   " if (cand.get("words") and len(cand["words"]) > 1) else ""
             total_letters = get_candidate_letter_count(cand)
