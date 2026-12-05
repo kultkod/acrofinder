@@ -120,6 +120,12 @@ st.markdown(
         }
             }
         }
+
+        @media (max-width: 768px) {
+            .st-key-acro_morph {
+            display: none !important;
+    }
+}
     </style>
     """,
     unsafe_allow_html=True,
@@ -1249,47 +1255,47 @@ if raw_results is not None and raw_morphology is not None:
                 if meta.get("phrase_mode") != "Искать только из 1 слова":
                     show_only_chains = st.checkbox("🔗 Только фразы (>1 слова)", value=False, key="tbl_only_chains")
 
-        # 3. Морфологические фильтры (скрываются на мобильных через acro-morph-marker)
+        # 3. Морфологические фильтры
         if is_ru_supported:
-            st.markdown('<div id="acro-morph-marker"></div>', unsafe_allow_html=True)
-            with st.expander("🔤 Морфологические фильтры", expanded=False):
-                pos_noun_val = st.session_state.get("chk_pos_noun", True)
-                pos_name_val = st.session_state.get("chk_pos_name", True)
-                pos_adj_val = st.session_state.get("chk_pos_adj", True)
-                pos_pron_val = st.session_state.get("chk_pos_pron", True)
-                pos_verb_val = st.session_state.get("chk_pos_verb", True)
-                has_cases = any([pos_noun_val, pos_name_val, pos_adj_val, pos_pron_val])
-                has_verbs = pos_verb_val
-                num_cols = 1 + (1 if has_cases else 0) + (1 if has_verbs else 0)
-                adv_cols = st.columns(num_cols)
-                with adv_cols[0]:
-                    st.markdown("**Части речи:**")
-                    chk_pos_noun = st.checkbox("Существительное", value=True, key="chk_pos_noun")
-                    chk_pos_name = st.checkbox("Имя собственное", value=True, key="chk_pos_name")
-                    chk_pos_adj = st.checkbox("Прилагательное", value=True, key="chk_pos_adj")
-                    chk_pos_verb = st.checkbox("Глагол", value=True, key="chk_pos_verb")
-                    chk_pos_adv = st.checkbox("Наречие", value=True, key="chk_pos_adv")
-                    chk_pos_pron = st.checkbox("Местоимение", value=True, key="chk_pos_pron")
-                    chk_pos_other = st.checkbox("Другие части речи", value=True, key="chk_pos_other")
-                col_idx = 1
-                chk_case_nomn = chk_case_gent = chk_case_datv = True
-                chk_case_accs = chk_case_ablt = chk_case_loct = True
-                if has_cases:
-                    with adv_cols[col_idx]:
-                        st.markdown("**Падежи:**")
-                        chk_case_nomn = st.checkbox("Именительный", value=True, key="chk_case_nomn")
-                        chk_case_gent = st.checkbox("Родительный", value=True, key="chk_case_gent")
-                        chk_case_datv = st.checkbox("Дательный", value=True, key="chk_case_datv")
-                        chk_case_accs = st.checkbox("Винительный", value=True, key="chk_case_accs")
-                        chk_case_ablt = st.checkbox("Творительный", value=True, key="chk_case_ablt")
-                        chk_case_loct = st.checkbox("Предложный", value=True, key="chk_case_loct")
-                    col_idx += 1
-                chk_vf_infn = chk_vf_finite = True
-                if has_verbs:
-                    with adv_cols[col_idx]:
-                        st.markdown("**Формы глагола:**")
-                        chk_vf_infn = st.checkbox("Инфинитив", value=True, key="chk_vf_infn")
-                        chk_vf_finite = st.checkbox("Личная форма", value=True, key="chk_vf_finite")
+            with st.container(key="acro_morph"):
+                with st.expander("🔤 Морфологические фильтры", expanded=False):
+                    pos_noun_val = st.session_state.get("chk_pos_noun", True)
+                    pos_name_val = st.session_state.get("chk_pos_name", True)
+                    pos_adj_val = st.session_state.get("chk_pos_adj", True)
+                    pos_pron_val = st.session_state.get("chk_pos_pron", True)
+                    pos_verb_val = st.session_state.get("chk_pos_verb", True)
+                    has_cases = any([pos_noun_val, pos_name_val, pos_adj_val, pos_pron_val])
+                    has_verbs = pos_verb_val
+                    num_cols = 1 + (1 if has_cases else 0) + (1 if has_verbs else 0)
+                    adv_cols = st.columns(num_cols)
+                    with adv_cols[0]:
+                        st.markdown("**Части речи:**")
+                        chk_pos_noun = st.checkbox("Существительное", value=True, key="chk_pos_noun")
+                        chk_pos_name = st.checkbox("Имя собственное", value=True, key="chk_pos_name")
+                        chk_pos_adj = st.checkbox("Прилагательное", value=True, key="chk_pos_adj")
+                        chk_pos_verb = st.checkbox("Глагол", value=True, key="chk_pos_verb")
+                        chk_pos_adv = st.checkbox("Наречие", value=True, key="chk_pos_adv")
+                        chk_pos_pron = st.checkbox("Местоимение", value=True, key="chk_pos_pron")
+                        chk_pos_other = st.checkbox("Другие части речи", value=True, key="chk_pos_other")
+                    col_idx = 1
+                    chk_case_nomn = chk_case_gent = chk_case_datv = True
+                    chk_case_accs = chk_case_ablt = chk_case_loct = True
+                    if has_cases:
+                        with adv_cols[col_idx]:
+                            st.markdown("**Падежи:**")
+                            chk_case_nomn = st.checkbox("Именительный", value=True, key="chk_case_nomn")
+                            chk_case_gent = st.checkbox("Родительный", value=True, key="chk_case_gent")
+                            chk_case_datv = st.checkbox("Дательный", value=True, key="chk_case_datv")
+                            chk_case_accs = st.checkbox("Винительный", value=True, key="chk_case_accs")
+                            chk_case_ablt = st.checkbox("Творительный", value=True, key="chk_case_ablt")
+                            chk_case_loct = st.checkbox("Предложный", value=True, key="chk_case_loct")
+                        col_idx += 1
+                    chk_vf_infn = chk_vf_finite = True
+                    if has_verbs:
+                        with adv_cols[col_idx]:
+                            st.markdown("**Формы глагола:**")
+                            chk_vf_infn = st.checkbox("Инфинитив", value=True, key="chk_vf_infn")
+                            chk_vf_finite = st.checkbox("Личная форма", value=True, key="chk_vf_finite")
 
             def case_matches(case_code):
                 if case_code == "nominative":
@@ -1506,6 +1512,15 @@ if raw_results is not None and raw_morphology is not None:
                 )
 
             with nav_c2:
+                if st.button(
+                    "📢",
+                    key="card_btn_loud",
+                    help="Предложить находку в Музей акростихов",
+                    use_container_width=True,
+                ):
+                    open_museum_dialog(cand, level_label)
+
+            with nav_c3:
                 fav_help = (
                     "Убрать из избранного"
                     if cand["status"] == STATUS_FAVORITE
@@ -1520,7 +1535,7 @@ if raw_results is not None and raw_morphology is not None:
                     toggle_candidate_status(cand, STATUS_FAVORITE)
                     st.rerun()
 
-            with nav_c3:
+            with nav_c4:
                 hide_icon = (
                     "↩️" if cand["status"] == STATUS_HIDDEN else "🚫"
                 )
@@ -1537,15 +1552,6 @@ if raw_results is not None and raw_morphology is not None:
                 ):
                     toggle_candidate_status(cand, STATUS_HIDDEN)
                     st.rerun()
-
-            with nav_c4:
-                if st.button(
-                    "📢",
-                    key="card_btn_loud",
-                    help="Предложить находку в Музей акростихов",
-                    use_container_width=True,
-                ):
-                    open_museum_dialog(cand, level_label)
 
             with nav_c5:
                 st.button(
