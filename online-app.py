@@ -38,6 +38,34 @@ from acrofinder.stats import (
     calculate_surprisal,
 )
 
+
+# Синхронизация client_id из localStorage
+components.html(
+    """
+    <script>
+    (function() {
+        try {
+            const p = window.parent;
+            let cid = p.localStorage.getItem('acro_client_id');
+            if (!cid) {
+                cid = 'c_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+                p.localStorage.setItem('acro_client_id', cid);
+            }
+            const url = new URL(p.location.href);
+            if (url.searchParams.get('cid') !== cid) {
+                url.searchParams.set('cid', cid);
+                p.history.replaceState({}, '', url.href);
+                // Если Streamlit еще не знает наш cid, передаем через перезагрузку с параметром
+                p.location.replace(url.href);
+            }
+        } catch(e) {}
+    })();
+    </script>
+    """,
+    height=0,
+    width=0,
+)
+
 # -----------------------------------------------------------------------------
 # 1. КОНФИГУРАЦИЯ СТРАНИЦЫ И СТИЛИ
 # -----------------------------------------------------------------------------
@@ -602,6 +630,51 @@ def submit_to_google_form(cand: dict, level_label: str, author_contact: str, sou
     except Exception:
         return False
 
+import json
+
+def redis_cmd(command: str, *args):
+    """Выполняет команду Redis через защищенный REST API Upstash."""
+    url = st.secrets.get("UPSTASH_REDIS_REST_URL")
+    token = st.secrets.get("UPSTASH_REDIS_REST_TOKEN")
+    if not url or not token:
+        return None
+    endpoint = f"{url.rstrip('/')}/{command}/" + "/".join(urllib.parse.quote(str(a)) for a in args)
+    req = urllib.request.Request(endpoint, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode())
+            return data.get("result")
+    except Exception:
+        return None
+
+def fetch_project_stats(client_id: str):
+    """Считывает статистику и проверяет статус лайка для конкретного браузера."""
+    views = redis_cmd("GET", "acro_views") or 0
+    searches = redis_cmd("GET", "acro_searches") or 0
+    likes_count = redis_cmd("SCARD", "acro_likes_users") or 0
+    has_liked = False
+    if client_id:
+        has_liked = bool(redis_cmd("SISMEMBER", "acro_likes_users", client_id))
+    return {
+        "views": int(views),
+        "searches": int(searches),
+        "likes": int(likes_count),
+        "has_liked": has_liked,
+    }
+
+def toggle_browser_like(client_id: str, is_liked: bool):
+    """Ставит или снимает лайк от текущего браузера в множестве Redis."""
+    if not client_id:
+        return
+    if is_liked:
+        redis_cmd("SREM", "acro_likes_users", client_id)
+    else:
+        redis_cmd("SADD", "acro_likes_users", client_id)
+
+def record_stat(metric: str):
+    """Фоновый инкремент просмотров, поисков и шейров."""
+    redis_cmd("INCR", f"acro_{metric}")
+
 # -----------------------------------------------------------------------------
 # 3. СОСТОЯНИЕ СЕССИИ (SESSION STATE)
 # -----------------------------------------------------------------------------
@@ -626,10 +699,96 @@ if "submit_author_contact" not in st.session_state:
 if "submitted_cand_uids" not in st.session_state:
     st.session_state.submitted_cand_uids = set()
 
+# Извлекаем client_id из параметров
+current_client_id = st.query_params.get("cid", "")
+
+# Загружаем метрики при старте сессии
+if "app_stats" not in st.session_state:
+    st.session_state.app_stats = fetch_project_stats(current_client_id)
+
+# Учет просмотра: ровно 1 раз за сессию пользователя
+if "view_recorded" not in st.session_state:
+    st.session_state.view_recorded = True
+    record_stat("views")
+    st.session_state.app_stats["views"] += 1
+
 # -----------------------------------------------------------------------------
 # 4. ШАПКА И ИНФОРМАЦИОННЫЙ БЛОК
 # -----------------------------------------------------------------------------
 st.title("🔎 Acrofinder")
+
+stats = st.session_state.app_stats
+is_liked = stats.get("has_liked", False)
+likes_cnt = stats.get("likes", 0)
+
+# Разметка панели социалки
+soc_c1, soc_c2, soc_c3 = st.columns([1.1, 1.3, 3.4], gap="small")
+
+with soc_c1:
+    # Белое (контурное) сердце если не стоит, красное если поставлено
+    like_icon = "❤️" if is_liked else "🤍"
+    like_btn_label = f"{like_icon} {likes_cnt}"
+    like_tooltip = "Убрать отметку «Нравится»" if is_liked else "Поставить лайк проекту"
+    
+    if st.button(like_btn_label, help=like_tooltip, use_container_width=True, key="btn_project_like"):
+        if current_client_id:
+            toggle_browser_like(current_client_id, is_liked)
+            # Мгновенно обновляем локальное состояние
+            st.session_state.app_stats["has_liked"] = not is_liked
+            st.session_state.app_stats["likes"] += (-1 if is_liked else 1)
+            if not is_liked:
+                st.toast("Спасибо за лайк! ❤️", icon="🎉")
+            st.rerun()
+
+with soc_c2:
+    with st.popover("🔗 Поделиться", use_container_width=True):
+        st.markdown("<div style='font-size:13px; font-weight:600; margin-bottom:8px;'>Рассказать о проекте</div>", unsafe_allow_html=True)
+        # Чистый URL без идентификаторов
+        app_url = "https://acrofinder.streamlit.app"  # Укажи точный публичный адрес
+        share_msg = urllib.parse.quote("Acrofinder — поиск скрытых акростихов и шифров в текстах 🔎\n")
+        tg_url = f"https://t.me/share/url?url={app_url}&text={share_msg}"
+
+        # Кнопка отправки в Telegram
+        st.markdown(
+            f"""
+            <a href="{tg_url}" target="_blank" style="text-decoration: none;">
+                <div style="background: #229ED9; color: white; text-align: center; padding: 7px 10px; 
+                            border-radius: 6px; font-size: 13px; font-weight: 500; margin-bottom: 8px;">
+                    ✈️ Отправить в Telegram
+                </div>
+            </a>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Кнопка копирования ссылки
+        if st.button("📋 Скопировать ссылку", use_container_width=True, key="btn_copy_share"):
+            record_stat("shares")  # тихо считаем в базу
+            components.html(
+                f"""
+                <script>
+                navigator.clipboard.writeText("{app_url}");
+                </script>
+                """,
+                height=0,
+                width=0,
+            )
+            st.toast("Ссылка на проект скопирована!", icon="📋")
+
+with soc_c3:
+    v_str = f"{stats['views']:,}".replace(",", " ")
+    s_str = f"{stats['searches']:,}".replace(",", " ")
+    st.markdown(
+        f"""
+        <div style="display: flex; align-items: center; height: 100%; font-size: 13px; color: #666; gap: 14px; padding-left: 4px;">
+            <span>👁 {v_str}</span>
+            <span>🔎 {s_str}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+st.markdown("<div style='margin-bottom: 6px;'></div>", unsafe_allow_html=True)
 
 with st.container(border=True):
     st.markdown("<b>Acrofinder</b> ищет возможные скрытые слова по первым буквам слов, предложений или строк.", unsafe_allow_html=True)
@@ -949,6 +1108,9 @@ with st.container(border=True):
 # -----------------------------------------------------------------------------
 if btn_start:
     try:
+        record_stat("searches")
+        st.session_state.app_stats["searches"] += 1
+
         if not chosen_levels:
             raise ValueError("Выберите хотя бы один уровень поиска (Word, Sentence или Paragraph).")
         if input_type == "По ссылке (URL)":
@@ -964,6 +1126,11 @@ if btn_start:
             raise ValueError("Нет текста для анализа! Вставьте текст, укажите ссылку или выберите пример.")
 
         custom_words = parse_custom_words(custom_words_raw)
+        if custom_mode == "Искать только эти слова" and not custom_words:
+            raise ValueError(
+                "Добавьте хотя бы одно пользовательское слово "
+                "или выберите режим добавления к встроенному словарю."
+            )
         if len(custom_words) > MAX_CUSTOM_WORDS:
             raise ValueError(f"Превышен лимит пользовательских слов: максимум {MAX_CUSTOM_WORDS}.")
 
@@ -1074,8 +1241,7 @@ def open_museum_dialog(cand: dict, level_label: str):
 
     # Проверяем страницу, которая подставляется кнопкой готового примера.
     example_url = (
-        "https://sysblok.ru/philology/"
-        "chto-takoe-akrostih-i-kak-najti-zashifrovannye-poslanija-v-tekste/"
+        "https://habr.com/ru/articles/655959/"
     )
     is_url_example = source.rstrip("/") == example_url.rstrip("/")
 
@@ -1417,13 +1583,15 @@ if raw_results is not None and raw_morphology is not None:
     b64_csv = base64.b64encode(make_csv_bytes(visible_rows)).decode()
     csv_href = f"data:text/csv;base64,{b64_csv}"
     
+    findings_count = f"{len(filtered):,}".replace(",", " ")
+
     header_html = (
         f'<div style="display: flex; align-items: center; gap: 10px; margin-top: 14px; margin-bottom: 2px;">'
-        f'<h4 style="margin: 0; padding: 0;">Таблица находок ({len(filtered):,})</h4>'
+        f'<h4 style="margin: 0; padding: 0;">Таблица находок ({findings_count})</h4>'
         f'<a href="{csv_href}" download="acrofinder_findings.csv" class="acro-csv-desktop" '
         f'title="Скачать таблицу в CSV" style="text-decoration: none; font-size: 20px; line-height: 1; cursor: pointer;">💾</a>'
         f'</div>'
-    ).replace(",", " ")
+    )
 
     st.markdown(header_html, unsafe_allow_html=True)
     st.caption("Для выделенной находки под таблицей показывается подробная карточка.")
