@@ -660,7 +660,7 @@ with st.container(border=True):
             label_visibility="collapsed",
         )
         st.button(
-            "Нет текста? Вставить готовый пример",
+            "📋 Нет текста? Вставить готовый пример",
             key="btn_preset_text",
             on_click=apply_text_preset,
         )
@@ -677,7 +677,7 @@ with st.container(border=True):
         )
         st.caption(f"Текст будет загружен и очищен автоматически при нажатии «Начать поиск» (лимит до {MAX_FILE_SIZE_MB:.1f} МБ).")
         st.button(
-            "Нет ссылки? Вставить готовый пример",
+            "🔗 Нет ссылки? Вставить готовый пример",
             key="btn_preset_url",
             on_click=apply_url_preset,
         )
@@ -984,6 +984,136 @@ if btn_start:
         st.error(f"Ошибка: {exc}")
 
 # -----------------------------------------------------------------------------
+# ДИАЛОГОВОЕ ОКНО: ОТПРАВКА НАХОДКИ В МУЗЕЙ (st.dialog)
+# -----------------------------------------------------------------------------
+@st.dialog("Отправить находку в Музей акростихов", width="large")
+def open_museum_dialog(cand: dict, level_label: str):
+    cand_uid = f"{cand['word']}_{cand['start_pos']}_{cand['level']}_{cand.get('source_file','')}"
+
+    if cand_uid in st.session_state.submitted_cand_uids:
+        st.success("🎉 Спасибо! Эта находка уже отправлена в Музей акростихов.")
+        return
+
+    src_raw = cand.get("source_file") or ""
+    is_url_source = src_raw.startswith(("http://", "https://"))
+    default_src = src_raw if is_url_source else ""
+
+    col_form, col_preview = st.columns([1.4, 1.2], gap="large")
+
+    with col_form:
+        req_mark = "" if is_url_source else " <span style='color:#e53935;'>*</span>"
+        st.markdown(
+            f"<div style='font-size: 13px; font-weight: 600; margin-bottom: 1px;'>Источник текста{req_mark}</div>"
+            f"<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
+            f"Автор, название или ссылка, чтобы проверить находку"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+        user_source = st.text_input(
+            "Источник текста",
+            value=default_src,
+            label_visibility="collapsed",
+            key=f"dlg_src_{cand_uid}",
+        )
+
+        st.markdown(
+            "<div style='font-size: 13px; font-weight: 600; margin-top: 8px; margin-bottom: 1px;'>Автор находки</div>"
+            "<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
+            "Имя для подписи находки (можно оставить пустым)"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        user_author = st.text_input(
+            "Автор находки",
+            value=st.session_state.submit_author_contact,
+            label_visibility="collapsed",
+            key=f"dlg_auth_{cand_uid}",
+        )
+
+        st.markdown(
+            "<div style='font-size: 13px; font-weight: 600; margin-top: 8px; margin-bottom: 1px;'>Комментарий к находке</div>"
+            "<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
+            "Можете указать свой контакт — оповестим о добавлении в музей"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        user_comment = st.text_input(
+            "Комментарий к находке",
+            label_visibility="collapsed",
+            key=f"dlg_comm_{cand_uid}",
+        )
+
+        st.markdown("<div style='margin-top: 12px;'></div>", unsafe_allow_html=True)
+        btn_submit = st.button(
+            "Отправить в музей",
+            type="primary",
+            use_container_width=True,
+            key=f"dlg_btn_sub_{cand_uid}",
+        )
+
+    with col_preview:
+        with st.container(border=True):
+            st.markdown(
+                "<div style='font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.6; margin-bottom: 8px;'>"
+                "Карточка отправки"
+                "</div>",
+                unsafe_allow_html=True,
+            )
+            p_src = user_source.strip() if user_source.strip() else ("—" if not is_url_source else src_raw)
+            p_auth = user_author.strip() if user_author.strip() else "Анонимно"
+            p_comm = user_comment.strip() if user_comment.strip() else "—"
+
+            st.markdown(
+                f"""
+                <div style="font-size: 13px; line-height: 1.55;">
+                    <b>Находка:</b> <span style="color:#2e7d32; font-weight:bold;">{cand['word'].upper()}</span> ({level_label})<br>
+                    <b>Источник:</b> {html.escape(p_src)}<br>
+                    <b>Автор находки:</b> {html.escape(p_auth)}<br>
+                    <b>Комментарий:</b> {html.escape(p_comm)}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            vicinity_preview = f"…{cand.get('left_vicinity', '')[-8:]} [{cand['word'].upper()}] {cand.get('right_vicinity', '')[:8]}…"
+            st.markdown(
+                f"<div style='font-family: monospace; font-size: 12px; background: rgba(128,128,128,0.1); padding: 5px 8px; border-radius: 4px; margin-top: 10px; color: #555; word-break: break-all;'>"
+                f"{html.escape(vicinity_preview)}"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+    if btn_submit:
+        src_clean = user_source.strip()
+        if not is_url_source and not src_clean:
+            st.error("Пожалуйста, укажите автора, произведение или ссылку на текст.")
+        else:
+            if user_author.strip():
+                st.session_state.submit_author_contact = user_author.strip()
+
+            file_name = Path(src_raw).name if src_raw and src_raw not in ("Ручной ввод", "Вставленный текст") else ""
+            if is_url_source:
+                final_source_to_send = src_clean or src_raw
+            elif file_name and src_clean:
+                final_source_to_send = f"{src_clean} / {file_name}"
+            else:
+                final_source_to_send = src_clean or file_name or "Вставленный текст"
+
+            with st.spinner("Передаём находку в Музей..."):
+                ok = submit_to_google_form(
+                    cand=cand,
+                    level_label=level_label,
+                    author_contact=user_author.strip(),
+                    source_info=final_source_to_send,
+                    comment=user_comment.strip(),
+                )
+            if ok:
+                st.session_state.submitted_cand_uids.add(cand_uid)
+                st.session_state["toast_sent_success"] = True
+                st.rerun()
+            else:
+                st.error("Не удалось отправить данные. Попробуйте повторить чуть позже.")
+
+# -----------------------------------------------------------------------------
 # 8. ТАБЛИЦА НАХОДОК И ФИЛЬТРАЦИЯ
 # -----------------------------------------------------------------------------
 raw_results = st.session_state.search_results
@@ -997,7 +1127,9 @@ if raw_results is not None and raw_morphology is not None:
 
     # Фильтры над таблицей
     with st.container(border=True):
+        st.markdown("##### Управление таблицей")
         tb_col1, tb_col2, tb_col3 = st.columns([2.3, 1.3, 1.8])
+        
         with tb_col1:
             sort_options = (
                 ["По степени неслучайности (сначала редкие)", "По длине слова (сначала длинные)"]
@@ -1355,8 +1487,7 @@ if raw_results is not None and raw_morphology is not None:
                         st.rerun()
                 with btn_c3:
                     if st.button("📢", key="card_btn_loud", help="Поделиться находкой / предложить в Музей", use_container_width=True):
-                        st.session_state[f"expand_museum_{cand_uid}"] = True
-                        st.rerun()
+                        open_museum_dialog(cand, level_label)
 
             words_info = f"<b>Слов во фразе:</b> {len(cand['words'])}   ·   " if (cand.get("words") and len(cand["words"]) > 1) else ""
             total_letters = get_candidate_letter_count(cand)
@@ -1417,130 +1548,18 @@ if raw_results is not None and raw_morphology is not None:
             )
             st.caption("Показаны соседние первые буквы справа и слева от находки.")
 
-            # Блок отправки в Музей акростихов
-            st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
-            is_already_sent = cand_uid in st.session_state.submitted_cand_uids
-            is_expanded = st.session_state.get(f"expand_museum_{cand_uid}", False)
+            # Всплывающее уведомление об успешной отправке
+            if st.session_state.pop("toast_sent_success", False):
+                st.toast("🎉 Находка успешно отправлена в Музей акростихов!", icon="✅")
 
-            with st.expander("💡 Кажется, я нашёл что-то интересное!", expanded=is_expanded):
-                if is_already_sent:
-                    st.success("🎉 Спасибо! Находка уже отправлена в Музей акростихов.")
-                else:
-                    st.markdown("#### Отправить находку в Музей акростихов")
-                    src_raw = cand.get("source_file") or ""
-                    is_url_source = src_raw.startswith(("http://", "https://"))
-                    default_src = src_raw if is_url_source else ""
-
-                    col_form, col_preview = st.columns([1.5, 1.3], gap="large", vertical_alignment="center")
-                    with col_form:
-                        req_mark = "" if is_url_source else " <span style='color:#e53935;'>*</span>"
-                        st.markdown(
-                            f"<div style='font-size: 13px; font-weight: 600; margin-bottom: 1px;'>Источник текста{req_mark}</div>"
-                            f"<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
-                            f"Автор, название или ссылка, чтобы проверить находку"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                        user_source = st.text_input(
-                            "Источник текста",
-                            value=default_src,
-                            label_visibility="collapsed",
-                            key=f"src_inp_{cand_uid}",
-                        )
-
-                        st.markdown(
-                            "<div style='font-size: 13px; font-weight: 600; margin-top: 8px; margin-bottom: 1px;'>Автор находки</div>"
-                            "<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
-                            "Имя для подписи находки (можно оставить пустым)"
-                            "</div>",
-                            unsafe_allow_html=True,
-                        )
-                        user_author = st.text_input(
-                            "Автор находки",
-                            value=st.session_state.submit_author_contact,
-                            label_visibility="collapsed",
-                            key=f"author_inp_{cand_uid}",
-                        )
-
-                        st.markdown(
-                            "<div style='font-size: 13px; font-weight: 600; margin-top: 8px; margin-bottom: 1px;'>Комментарий к находке</div>"
-                            "<div style='font-size: 11.5px; color: #666; margin-bottom: 3px; line-height: 1.3;'>"
-                            "Можете указать свой контакт — оповестим о добавлении в музей"
-                            "</div>",
-                            unsafe_allow_html=True,
-                        )
-                        user_comment = st.text_input(
-                            "Комментарий к находке",
-                            label_visibility="collapsed",
-                            key=f"comment_inp_{cand_uid}",
-                        )
-
-                        st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
-                        btn_submit = st.button(
-                            "Отправить в музей",
-                            type="primary",
-                            use_container_width=True,
-                            key=f"btn_sub_{cand_uid}",
-                        )
-
-                    with col_preview:
-                        with st.container(border=True):
-                            st.markdown(
-                                "<div style='font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.6; margin-bottom: 8px;'>"
-                                "Карточка отправки"
-                                "</div>",
-                                unsafe_allow_html=True,
-                            )
-                            p_src = user_source.strip() if user_source.strip() else ("—" if not is_url_source else src_raw)
-                            p_auth = user_author.strip() if user_author.strip() else "Анонимно"
-                            p_comm = user_comment.strip() if user_comment.strip() else "—"
-
-                            st.markdown(
-                                f"""
-                                <div style="font-size: 13px; line-height: 1.55;">
-                                    <b>Находка:</b> <span style="color:#2e7d32; font-weight:bold;">{cand['word'].upper()}</span> ({level_label})<br>
-                                    <b>Источник:</b> {html.escape(p_src)}<br>
-                                    <b>Автор находки:</b> {html.escape(p_auth)}<br>
-                                    <b>Комментарий:</b> {html.escape(p_comm)}
-                                </div>
-                                """,
-                                unsafe_allow_html=True,
-                            )
-                            vicinity_preview = f"…{cand.get('left_vicinity', '')[-8:]} [{cand['word'].upper()}] {cand.get('right_vicinity', '')[:8]}…"
-                            st.markdown(
-                                f"<div style='font-family: monospace; font-size: 12px; background: rgba(128,128,128,0.1); padding: 5px 8px; border-radius: 4px; margin-top: 10px; color: #555; word-break: break-all;'>"
-                                f"{html.escape(vicinity_preview)}"
-                                f"</div>",
-                                unsafe_allow_html=True,
-                            )
-
-                    if btn_submit:
-                        src_clean = user_source.strip()
-                        if not is_url_source and not src_clean:
-                            st.error("Пожалуйста, укажите автора, произведение или ссылку на текст.")
-                        else:
-                            if user_author.strip():
-                                st.session_state.submit_author_contact = user_author.strip()
-
-                            file_name = Path(src_raw).name if src_raw and src_raw not in ("Ручной ввод", "Вставленный текст") else ""
-                            if is_url_source:
-                                final_source_to_send = src_clean or src_raw
-                            elif file_name and src_clean:
-                                final_source_to_send = f"{src_clean} / {file_name}"
-                            else:
-                                final_source_to_send = src_clean or file_name or "Вставленный текст"
-
-                            with st.spinner("Передаём находку в Музей..."):
-                                ok = submit_to_google_form(
-                                    cand=cand,
-                                    level_label=level_label,
-                                    author_contact=user_author.strip(),
-                                    source_info=final_source_to_send,
-                                    comment=user_comment.strip(),
-                                )
-                            if ok:
-                                st.session_state.submitted_cand_uids.add(cand_uid)
-                                st.session_state[f"expand_museum_{cand_uid}"] = False
-                                st.rerun()
-                            else:
-                                st.error("Не удалось отправить данные. Попробуйте повторить чуть позже.")
+            # Кнопка отправки в Музей акростихов
+            st.markdown("<div style='margin-top: 16px;'></div>", unsafe_allow_html=True)
+            if cand_uid in st.session_state.submitted_cand_uids:
+                st.success("🎉 Эта находка уже отправлена в Музей акростихов.")
+            else:
+                if st.button(
+                    "💡 Кажется, я нашёл что-то интересное! (Отправить в Музей)",
+                    use_container_width=True,
+                    key=f"btn_open_museum_{cand_uid}",
+                ):
+                    open_museum_dialog(cand, level_label)
