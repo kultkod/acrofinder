@@ -118,8 +118,6 @@ st.markdown(
             padding-left: 2px !important;
             padding-right: 2px !important;
         }
-            }
-        }
 
         @media (max-width: 768px) {
             .st-key-acro_morph {
