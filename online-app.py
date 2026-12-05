@@ -149,59 +149,105 @@ st.markdown(
 
         @media (max-width: 768px) {
             .st-key-acro_morph {
-            display: none !important;
-       
-        
-        /* Социальная панель: компактный ряд у левого края */
+                display: none !important;
+            }
+        }
+
+        /* Социальная панель: единый ряд строго по центру */
+        .st-key-acro_social {
+            margin-top: 2px !important;
+            margin-bottom: 14px !important;
+        }
+
         .st-key-acro_social [data-testid="stHorizontalBlock"] {
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             justify-content: flex-start !important;
             align-items: center !important;
-            gap: 6px !important;
+            gap: 12px !important;
         }
 
-        /* Не растягиваем колонки на всю ширину */
         .st-key-acro_social [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
             flex: 0 0 auto !important;
             width: max-content !important;
             min-width: 0 !important;
+            display: flex !important;
+            align-items: center !important;
         }
 
-        /* Кнопки лайка и шеринга */
-        .st-key-acro_social [data-testid="stButton"] button,
-        .st-key-acro_social [data-testid="stPopover"] > button {
-            width: auto !important;
-            min-width: 0 !important;
-            min-height: 36px !important;
-            height: 36px !important;
-            padding: 0 10px !important;
-            border-radius: 6px !important;
+        /* Убираем скрытые отступы Streamlit у контейнеров внутри колонок */
+        .st-key-acro_social [data-testid="stElementContainer"],
+        .st-key-acro_social [data-testid="stMarkdownContainer"],
+        .st-key-acro_social [data-testid="stMarkdownContainer"] p {
+            margin: 0 !important;
+            padding: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            line-height: 1 !important;
+        }
+
+        /* Кнопки и текст счетчиков: абсолютно одинаковая высота и выравнивание */
+        .st-key-acro_social button,
+        .st-key-acro_social .acro-social-stats {
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            height: 32px !important;
+            min-height: 32px !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
             font-size: 14px !important;
+            line-height: 1 !important;
+            color: inherit !important;
             white-space: nowrap !important;
         }
 
-        /* Показатели просмотров и поисков: похожи на кнопки,
-        но остаются обычным ненажимаемым текстом */
-        .acro-stat-pill {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            height: 36px;
-            padding: 0 10px;
-            box-sizing: border-box;
-            border: 1px solid rgba(128, 128, 128, 0.35);
-            border-radius: 6px;
-            background: transparent;
-            color: inherit;
-            font-size: 14px;
-            line-height: 1;
-            white-space: nowrap;
+        /* Оформление кнопок (без рамок и фона) */
+        .st-key-acro_social button {
+            width: auto !important;
+            min-width: 0 !important;
+            padding: 0 6px !important;
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            cursor: pointer !important;
+            border-radius: 4px !important;
+            opacity: 0.85 !important;
+            transition: opacity 0.15s ease, background 0.15s ease !important;
         }
+
+        .st-key-acro_social button:hover,
+        .st-key-acro_social button:focus {
+            opacity: 1 !important;
+            background: rgba(128, 128, 128, 0.15) !important;
+            border: none !important;
+            outline: none !important;
+            box-shadow: none !important;
         }
-    }
-}
+
+        /* Текстовые счетчики: зазор между просмотрами и поисками */
+        .acro-social-stats {
+            gap: 12px !important;
+            opacity: 0.85 !important;
+            user-select: none !important;
+        }
+
+        .acro-social-stats span {
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 4px !important;
+        }
+
+        @media (max-width: 768px) {
+            .st-key-acro_social [data-testid="stHorizontalBlock"] {
+                gap: 8px !important;
+            }
+            .acro-social-stats {
+                gap: 8px !important;
+            }
+        }
+
     </style>
     """,
     unsafe_allow_html=True,
@@ -779,10 +825,9 @@ is_liked = stats.get("has_liked", False)
 likes_cnt = stats.get("likes", 0)
 
 with st.container(key="acro_social"):
-    c_like, c_share, c_stats = st.columns([1, 1, 1], gap="small")
-    
+    c_like, c_stats, c_share = st.columns([1, 1, 1], gap="small")    
     with c_like:
-        like_icon = "❤️" if is_liked else "🤍"
+        like_icon = "❤️" if is_liked else "🩶"
         like_btn_label = f"{like_icon} {likes_cnt}"
         like_tooltip = "Убрать отметку «Нравится»" if is_liked else "Поставить лайк проекту"
         
@@ -830,16 +875,16 @@ with st.container(key="acro_social"):
     with c_stats:
         v_str = f"{stats['views']:,}".replace(",", " ")
         s_str = f"{stats['searches']:,}".replace(",", " ")
+
         st.markdown(
             f"""
-            <div style="display: flex; gap: 6px; align-items: center;">
-                <span class="acro-stat-pill" title="Просмотры страницы">👁 {v_str}</span>
-                <span class="acro-stat-pill" title="Выполнено поисков">🔎 {s_str}</span>
+            <div class="acro-social-stats">
+                <span title="Просмотры страницы">👁 {v_str}</span>
+                <span title="Выполнено поисков">🔎 {s_str}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
-
 
 st.markdown("<div style='margin-bottom: 6px;'></div>", unsafe_allow_html=True)
 
