@@ -1060,6 +1060,29 @@ if btn_start:
 # -----------------------------------------------------------------------------
 @st.dialog("Отправить находку в Музей акростихов", width="large")
 def open_museum_dialog(cand: dict, level_label: str):
+    source = cand.get("source_file") or ""
+
+    # Проверяем подборку известных акростихов.
+    searched_text = st.session_state.search_texts.get(source, "")
+    sample_text = load_preset_file("sample_ru.txt")
+
+    is_text_example = (
+        source == "Вставленный текст"
+        and bool(sample_text)
+        and searched_text.strip() == sample_text.strip()
+    )
+
+    # Проверяем страницу, которая подставляется кнопкой готового примера.
+    example_url = (
+        "https://sysblok.ru/philology/"
+        "chto-takoe-akrostih-i-kak-najti-zashifrovannye-poslanija-v-tekste/"
+    )
+    is_url_example = source.rstrip("/") == example_url.rstrip("/")
+
+    if is_text_example or is_url_example:
+        st.info("Про эти находки мы уже знаем, спасибо :)")
+        return
+    
     cand_uid = f"{cand['word']}_{cand['start_pos']}_{cand['level']}_{cand.get('source_file','')}"
 
     if cand_uid in st.session_state.submitted_cand_uids:
